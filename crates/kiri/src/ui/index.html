@@ -69,6 +69,29 @@ svg.i { width: 16px; height: 16px; fill: currentColor; flex: none; }
 .btn.primary:active { background: var(--blue-active); border-color: var(--blue-active); }
 .btn.danger { color: var(--red); }
 .btn.danger:hover { background: rgba(220, 53, 69, .1); border-color: rgba(220, 53, 69, .5); }
+/* Filled variants for Settings › Resources (and similar): not outline-only ghosts. */
+.btn.danger.solid { background: var(--red); border-color: var(--red); color: #fff; }
+.btn.danger.solid:hover:not(:disabled) { background: #bb2d3b; border-color: #b02a37; color: #fff; }
+.btn.danger.solid:active:not(:disabled) { background: #a71d2a; border-color: #a71d2a; color: #fff; }
+.btn.secondary {
+  background: color-mix(in srgb, var(--blue) 16%, var(--panel));
+  border-color: color-mix(in srgb, var(--blue) 42%, var(--line));
+  color: var(--blue);
+}
+.btn.secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--blue) 26%, var(--panel));
+  border-color: color-mix(in srgb, var(--blue) 55%, var(--line));
+  color: var(--blue-hover);
+}
+.btn.warn {
+  background: color-mix(in srgb, var(--sun) 34%, var(--panel));
+  border-color: color-mix(in srgb, var(--sun) 50%, var(--line));
+  color: var(--sun-text);
+}
+.btn.warn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--sun) 46%, var(--panel));
+  border-color: color-mix(in srgb, var(--sun) 62%, var(--line));
+}
 .btn.sm { height: 26px; padding: 0 10px; font-size: var(--fs); border-radius: 5px; }
 .btn.full { width: 100%; }
 .btn:disabled { opacity: .45; cursor: default; }
@@ -403,16 +426,26 @@ h2 .beta { vertical-align: 3px; }
 .proj-card.missing { opacity: .78; border-color: color-mix(in srgb, var(--red, #ef4444) 45%, var(--line)); }
 .proj-card .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .proj-card .meta { flex: 1; min-width: 0; display: grid; gap: 4px; align-content: start; }
-.proj-card .meta b {
-  font-size: 15px; letter-spacing: -.015em; line-height: 1.3;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+.proj-card .meta .title {
+  display: flex; align-items: baseline; gap: 8px; min-width: 0;
+}
+.proj-card .meta .title b {
+  font-size: 15px; letter-spacing: -.015em; line-height: 1.3; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.proj-card .meta .title .code {
+  flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 550 var(--fs-small) / 1.3 var(--mono-font); color: var(--faint); letter-spacing: .02em;
 }
 .proj-card .meta .sub {
   color: var(--muted); font-size: var(--fs-small); line-height: 1.4;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   word-break: break-word;
 }
-.proj-card .meta .sub.mono { font-family: var(--mono-font); color: var(--faint); -webkit-line-clamp: 1; }
+.proj-card .meta .sub.mono { font-family: var(--mono-font); color: var(--faint); }
+.proj-card .meta .sub.path {
+  -webkit-line-clamp: 2; word-break: break-all;
+}
 .proj-card .meta .warn { color: var(--red, #ef4444); font-size: var(--fs-small); }
 .proj-card .badge {
   flex: none; font-size: 10px; font-weight: 600; letter-spacing: .02em;
@@ -440,8 +473,66 @@ h2 .beta { vertical-align: 3px; }
   padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   color: var(--faint); font-size: var(--fs-small);
 }
-.proj-card .foot .go { color: var(--muted); font-weight: 550; }
+.proj-card .foot .go { color: var(--muted); font-weight: 550; flex: none; }
 .proj-card:hover .foot .go { color: var(--blue); }
+/* Card footer actions: icon chips (label only in title/hover); room for more later. */
+.proj-card .foot-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.proj-card .foot-acts .btn.ic {
+  width: 28px; height: 28px; padding: 0; border-radius: 8px; display: grid; place-items: center;
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 14%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--blue) 38%, var(--line));
+}
+.proj-card .foot-acts .btn.ic:hover:not(:disabled) {
+  color: var(--blue-hover);
+  background: color-mix(in srgb, var(--blue) 24%, var(--panel));
+  border-color: color-mix(in srgb, var(--blue) 52%, var(--line));
+}
+.proj-card .foot-acts .btn.ic svg { width: 14px; height: 14px; fill: currentColor; }
+.proj-card .foot-acts .btn.ic.danger {
+  color: var(--red, #ef4444);
+  background: color-mix(in srgb, var(--red, #ef4444) 10%, var(--panel));
+  border-color: color-mix(in srgb, var(--red, #ef4444) 28%, var(--line));
+  /* Keep Remove cover, but don't park a red trash on every covered card. */
+  opacity: 0; pointer-events: none;
+  transition: opacity .12s ease, color .12s ease, background .12s ease, border-color .12s ease;
+}
+.proj-card:hover .foot-acts .btn.ic.danger,
+.proj-card:focus-within .foot-acts .btn.ic.danger {
+  opacity: 1; pointer-events: auto;
+}
+.proj-card .foot-acts .btn.ic.danger:hover:not(:disabled) {
+  color: #fff; background: var(--red, #ef4444); border-color: var(--red, #ef4444);
+}
+/* Cover fills the square card; text rides a dark wash so it stays readable. */
+.proj-card .proj-cover {
+  position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  width: 100%; height: 100%; object-fit: cover; display: block;
+}
+.proj-card .proj-cover-wash {
+  position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background: linear-gradient(180deg, rgba(15, 20, 25, .28) 0%, rgba(15, 20, 25, .62) 100%);
+}
+.proj-card.has-cover > *:not(.proj-cover):not(.proj-cover-wash) { position: relative; z-index: 1; }
+/* Cover is background only — keep the project's icon/color chip on top. */
+.proj-card.has-cover .proj-card-ico {
+  background: color-mix(in srgb, var(--proj-c, #84CC16) 28%, var(--panel));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--proj-c, #84CC16) 42%, var(--line)), 0 1px 3px rgba(0, 0, 0, .28);
+}
+.proj-card.has-cover .meta .title b,
+.proj-card.has-cover .meta .sub,
+.proj-card.has-cover .foot .go { color: #F4F7FA; text-shadow: 0 1px 2px rgba(0, 0, 0, .45); }
+.proj-card.has-cover .meta .title .code,
+.proj-card.has-cover .meta .sub.mono,
+.proj-card.has-cover .meta .warn { color: color-mix(in srgb, #F4F7FA 78%, transparent); }
+.proj-card.has-cover:hover {
+  background: var(--panel);
+  border-color: color-mix(in srgb, var(--blue) 55%, var(--line));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 28%, transparent);
+}
+.proj-card.has-cover:hover .proj-cover-wash {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--blue) 28%, rgba(15, 20, 25, .35)) 0%, rgba(15, 20, 25, .7) 100%);
+}
 .proj-card .pins { display: flex; flex-wrap: wrap; gap: 6px; }
 .proj-card .pins .btn { font-size: var(--fs-small); }
 /* Fill the content pane; only the tree / editor / term scroll inside. */
@@ -2145,7 +2236,15 @@ td.actions .acts-row { margin-left: auto; width: max-content; padding-left: 24px
   background: color-mix(in srgb, var(--raised) 35%, var(--bg)); }
 .bl-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); text-align: left; font: inherit; cursor: pointer; }
 .bl-item:hover { background: var(--row-hover); }
-.bl-item[aria-selected="true"] { background: var(--raised); }
+/* Selected: blue fill + left bar — --raised alone vanished into .bl-list's tinted bg. */
+.bl-item[aria-selected="true"] {
+  background: color-mix(in srgb, var(--blue) 14%, var(--panel));
+  box-shadow: inset 3px 0 0 var(--blue);
+}
+.bl-item[aria-selected="true"]:hover {
+  background: color-mix(in srgb, var(--blue) 20%, var(--panel));
+}
+.bl-item[aria-selected="true"] .bl-txt b { color: var(--blue); }
 .bl-txt { display: grid; min-width: 0; }
 .bl-txt b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bl-txt small { color: var(--muted); font-size: var(--fs-small); }
@@ -3206,7 +3305,7 @@ main { position: relative; }
     <button data-view="containers"><svg class="i" viewBox="0 0 256 256" data-ph="cube"></svg><span class="lbl" data-i18n="Containers">Containers</span><span class="count" id="n-containers">0</span></button>
     <button data-view="compose"><svg class="i" viewBox="0 0 256 256" data-ph="stack"></svg><span class="lbl" data-i18n="Compose">Compose</span><span class="count" id="n-compose"></span></button>
     <button data-view="projects"><svg class="i" viewBox="0 0 256 256" data-ph="briefcase"></svg><span class="lbl" data-i18n="Projects">Projects</span><span class="count" id="n-projects"></span></button>
-    <button data-view="images"><svg class="i" viewBox="0 0 256 256" data-ph="stack"></svg><span class="lbl" data-i18n="Images">Images</span><span class="count" id="n-images">0</span></button>
+    <button data-view="images"><svg class="i" viewBox="0 0 256 256" data-ph="package"></svg><span class="lbl" data-i18n="Images">Images</span><span class="count" id="n-images">0</span></button>
     <button data-view="volumes"><svg class="i" viewBox="0 0 256 256" data-ph="database"></svg><span class="lbl" data-i18n="Volumes">Volumes</span><span class="count" id="n-volumes">0</span></button>
     <button data-view="networks"><svg class="i" viewBox="0 0 256 256" data-ph="network"></svg><span class="lbl" data-i18n="Networks">Networks</span><span class="count" id="n-networks">0</span></button>
     <button data-view="builds"><svg class="i" viewBox="0 0 256 256" data-ph="hammer"></svg><span class="lbl" data-i18n="Builds">Builds</span><span class="count" id="n-builds"></span></button>
@@ -3964,7 +4063,7 @@ const ZH = {
   "· latest": " · 最新",
   "Scan with": "扫描工具",
   "Anchore, open source": "Anchore，开源",
-  "Runs here on your Mac against Kiri's copy of the image; nothing is uploaded.": "在本机 Mac 上对 Kiri 中的镜像副本扫描；不会上传任何内容。",
+  "Runs here on your {host} against Kiri's copy of the image; nothing is uploaded.": "在本机对 Kiri 中的镜像副本扫描；不会上传任何内容。",
   " The first scan downloads Grype and its database, about 230 MB (3 GB unpacked).": " 首次扫描会下载 Grype 及其数据库，约 230 MB（解压约 3 GB）。",
   "Scan {name}": "扫描 {name}",
   "No fix yet": "尚无修复",
@@ -3980,7 +4079,7 @@ const ZH = {
   "Package": "软件包",
   "Fixed in": "修复版本",
   "Layer": "层",
-  "Kiri runs Grype here on your Mac against the image in Kiri's store. The image isn't uploaded anywhere.": "Kiri 在本机用 Grype 扫描其仓库中的镜像；镜像不会被上传。",
+  "Kiri runs Grype here on your {host} against the image in Kiri's store. The image isn't uploaded anywhere.": "Kiri 在本机用 Grype 扫描其仓库中的镜像；镜像不会被上传。",
   // crash / diag
   "Report ID": "报告 ID",
   "Container list": "容器列表",
@@ -4706,6 +4805,14 @@ const ZH = {
   "Linked": "本机",
   "Empty workspace — upload materials": "空工作区 — 请上传物料",
   "Open to upload materials": "打开后上传物料",
+  "Upload cover…": "上传封面图",
+  "Change cover…": "更换封面图",
+  "Remove cover": "移除封面",
+  "Cover updated": "封面已更新",
+  "Cover removed": "封面已移除",
+  "Cover image is too large (max 512 KB)": "封面图过大（最大 512 KB）",
+  "That file isn't a supported image (PNG, JPEG, GIF or WebP)": "不支持该图片格式（仅 PNG、JPEG、GIF 或 WebP）",
+  "Images": "镜像",
   "Upload files…": "上传文件…",
   "Upload folder…": "上传文件夹…",
   "New folder": "新建文件夹",
@@ -5698,7 +5805,7 @@ const ZH_TW = {
   "· latest": " · 最新",
   "Scan with": "掃描工具",
   "Anchore, open source": "Anchore，開源",
-  "Runs here on your Mac against Kiri's copy of the image; nothing is uploaded.": "在本機 Mac 上對 Kiri 中的鏡像副本掃描；不會上傳任何內容。",
+  "Runs here on your {host} against Kiri's copy of the image; nothing is uploaded.": "在本機對 Kiri 中的鏡像副本掃描；不會上傳任何內容。",
   " The first scan downloads Grype and its database, about 230 MB (3 GB unpacked).": " 首次掃描會下載 Grype 及其數據庫，約 230 MB（解壓約 3 GB）。",
   "Scan {name}": "掃描 {name}",
   "No fix yet": "尚無修復",
@@ -5713,7 +5820,7 @@ const ZH_TW = {
   "Package": "軟件包",
   "Fixed in": "修復版本",
   "Layer": "層",
-  "Kiri runs Grype here on your Mac against the image in Kiri's store. The image isn't uploaded anywhere.": "Kiri 在本機用 Grype 掃描其倉庫中的鏡像；鏡像不會被上傳。",
+  "Kiri runs Grype here on your {host} against the image in Kiri's store. The image isn't uploaded anywhere.": "Kiri 在本機用 Grype 掃描其倉庫中的鏡像；鏡像不會被上傳。",
   "Report ID": "報告 ID",
   "Container list": "容器列表",
   "Send report": "發送報告",
@@ -6344,6 +6451,14 @@ const ZH_TW = {
   "Linked": "本機",
   "Empty workspace — upload materials": "空工作區 — 請上傳物料",
   "Open to upload materials": "開啟後上傳物料",
+  "Upload cover…": "上傳封面圖",
+  "Change cover…": "更換封面圖",
+  "Remove cover": "移除封面",
+  "Cover updated": "封面已更新",
+  "Cover removed": "封面已移除",
+  "Cover image is too large (max 512 KB)": "封面圖過大（最大 512 KB）",
+  "That file isn't a supported image (PNG, JPEG, GIF or WebP)": "不支援該圖片格式（僅 PNG、JPEG、GIF 或 WebP）",
+  "Images": "映像檔",
   "Upload files…": "上傳檔案…",
   "Upload folder…": "上傳資料夾…",
   "New folder": "新建資料夾",
@@ -8272,7 +8387,7 @@ function enginePane() {
     : shown === "booting" ? tr("Starting…") : shown === "stopping" ? tr("Stopping…") : "";
   const busy = shown === "booting" || shown === "stopping";
   const btn = off ? `<button class="btn primary" data-vmpower="start"${busy ? " disabled" : ""}>${tr("Start engine")}</button>`
-    : `<button class="btn" data-vmpower="stop"${busy ? " disabled" : ""}>${tr("Turn off engine")}</button>`;
+    : `<button class="btn danger solid" data-vmpower="stop"${busy ? " disabled" : ""}>${tr("Turn off engine")}</button>`;
   return `<div class="pane"><h3>${tr(VM)}</h3><div class="pref"><span class="t">${vmLabels()[shown] ?? "—"}</span><span class="d">${d}</span><span class="pact">${btn}</span></div></div>`;
 }
 
@@ -8291,8 +8406,8 @@ function resourcesPane() {
     : tr("The Linux virtual disk path is not available yet.")}</span>
       ${diskPath ? `<span class="mono" style="font-size:12px;word-break:break-all" title="${esc(diskPath)}">${esc(diskPath)}</span>` : ""}
       <span class="pact" style="display:flex;flex-direction:column;gap:6px;align-items:stretch">${r.disk_movable
-        ? `<button class="btn" data-movedisk${diskBusy ? " disabled" : ""}>${r.disk_moving ? tr("Moving…") : tr("Move…")}</button>
-           <button class="btn" data-compactdisk${diskBusy ? " disabled" : ""}>${r.disk_compacting ? tr("Reclaiming…") : tr("Reclaim…")}</button>`
+        ? `<button class="btn secondary" data-movedisk${diskBusy ? " disabled" : ""}>${r.disk_moving ? tr("Moving…") : tr("Move…")}</button>
+           <button class="btn warn" data-compactdisk${diskBusy ? " disabled" : ""}>${r.disk_compacting ? tr("Reclaiming…") : tr("Reclaim…")}</button>`
         : ""}</span></div>` : "";
   return `<div class="pane"><h3>${tr("Resources")}</h3>
     <div class="pref"><span class="t">${tr("CPUs")}</span><span class="d">${tr("Shared with {os}: the VM only uses them while containers are busy.", { os: OS })}</span>
@@ -11456,6 +11571,14 @@ function projCardIco(p) {
   const icon = projIconOf(p), color = projColorOf(p);
   return `<div class="proj-card-ico"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH[icon]}"/></svg></div>`;
 }
+/** Cover image src: data: URL (macOS/Linux) or host-served path (Windows). */
+function projCoverSrc(p) {
+  if (!p?.cover) return "";
+  const c = String(p.cover);
+  if (c.startsWith("data:")) return c;
+  // Windows WebView2 answers https://kiri.invalid/project-cover/{id}.{ext}.
+  return `https://kiri.invalid/project-cover/${encodeURIComponent(p.id)}.${encodeURIComponent(c)}`;
+}
 function projCloseCreate() {
   if (proj._createEsc) {
     document.removeEventListener("keydown", proj._createEsc);
@@ -11780,19 +11903,34 @@ function renderProjects() {
         <button type="button" class="btn quiet ic" data-projedit="${esc(p.id)}" title="${tr("Edit")}" aria-label="${tr("Edit")}"><svg viewBox="0 0 256 256"><path d="${PH.pencil}"/></svg></button>
         <button type="button" class="btn quiet ic danger" data-projrm="${esc(p.id)}" title="${tr("Remove")}" aria-label="${tr("Remove")}"><svg viewBox="0 0 256 256"><path d="${PH.trash}"/></svg></button>
       </div>`;
-    const blurb = p.summary || (p.source === "workspace" ? tr("Empty workspace — upload materials") : p.root);
-    const codeLine = p.code
-      ? `<div class="sub mono" title="${esc(projDataRootOf(p))}">${esc(p.code)} · ${esc(projDataRootOf(p))}</div>`
-      : `<div class="sub warn">${tr("Project code is required")}</div>`;
-    return `<div class="proj-card${p.missing ? " missing" : ""}" style="--proj-c:${esc(color)}" data-projopen="${esc(p.id)}">
+    const path = projDataRootOf(p);
+    const blurb = p.summary || (p.source === "workspace" ? tr("Empty workspace — upload materials") : "");
+    const title = p.code
+      ? `<div class="title"><b title="${esc(p.name)}">${esc(p.name)}</b><span class="code" title="${esc(p.code)}">${esc(p.code)}</span></div>`
+      : `<div class="title"><b title="${esc(p.name)}">${esc(p.name)}</b></div><div class="sub warn">${tr("Project code is required")}</div>`;
+    const pathLine = path
+      ? `<div class="sub mono path" title="${esc(path)}">${esc(path)}</div>`
+      : "";
+    const coverSrc = projCoverSrc(p);
+    const hasCover = !!coverSrc;
+    const cover = hasCover
+      ? `<img class="proj-cover" alt="" decoding="async" src="${esc(coverSrc)}"><div class="proj-cover-wash" aria-hidden="true"></div>`
+      : "";
+    const coverActs = ibtn("camera", hasCover ? "Change cover…" : "Upload cover…", `type="button" data-projcover="${esc(p.id)}"`)
+      + (hasCover ? ibtn("trash", "Remove cover", `type="button" data-projcoverrm="${esc(p.id)}"`, "danger") : "");
+    return `<div class="proj-card${p.missing ? " missing" : ""}${hasCover ? " has-cover" : ""}" style="--proj-c:${esc(color)}" data-projopen="${esc(p.id)}">
+      ${cover}
       <div class="top">${projCardIco(p)}<div class="card-side">${projBadge(p)}${acts}</div></div>
-      <div class="meta"><b title="${esc(p.name)}">${esc(p.name)}</b>
-        ${codeLine}
-        <div class="sub" title="${esc(blurb)}">${esc(blurb)}</div>
+      <div class="meta">${title}
+        ${pathLine}
+        ${blurb ? `<div class="sub" title="${esc(blurb)}">${esc(blurb)}</div>` : ""}
         ${p.missing ? `<div class="warn">${tr("Folder missing")}</div>` : ""}
       </div>
-      ${pins ? `<div class="pins" onclick="event.stopPropagation()">${pins}</div>` : ""}
-      <div class="foot"><span>${pins ? "" : tr("Open to upload materials")}</span><span class="go">${tr("Open")} →</span></div>
+      ${pins ? `<div class="pins">${pins}</div>` : ""}
+      <div class="foot">
+        <div class="foot-acts">${coverActs}</div>
+        <span class="go">${tr("Open")} →</span>
+      </div>
     </div>`;
   }).join("");
   const add = `<div class="proj-card add" data-projnew><div class="plus">+</div><div class="hint">${tr("New project")}</div></div>`;
@@ -12085,6 +12223,14 @@ function projClick(t) {
   else if (t("[data-projimport]")) send("projectimportopen");
   else if ((el = t("[data-projexport]"))) send("projectexportopen", { name: el.dataset.projexport, value: { name: projOf(el.dataset.projexport)?.name || "project" } });
   else if ((el = t("[data-projedit]"))) { evStop(el); projOpenEdit(el.dataset.projedit); }
+  else if ((el = t("[data-projcoverrm]"))) {
+    evStop(el);
+    send("projectcoverclear", { name: el.dataset.projcoverrm });
+  }
+  else if ((el = t("[data-projcover]"))) {
+    evStop(el);
+    send("projectcoveropen", { name: el.dataset.projcover });
+  }
   else if ((el = t("[data-projrm]"))) {
     // Must run before [data-projopen]: the trash sits inside the card, and the
     // open branch would match first then no-op on .btn — delete never fired.
@@ -12095,7 +12241,7 @@ function projClick(t) {
       : tr("Project files in Kiri are deleted. Linked folders on disk are left alone.");
     confirmRemove(tr("Remove project {name}?", { name: esc(p?.name || id) }), note, tr("Remove"), () => send("projectremove", { name: id }));
   }
-  else if ((el = t("[data-projopen]"))) { if (!t(".pins, .btn, .card-acts")) projOpen(el.dataset.projopen); }
+  else if ((el = t("[data-projopen]"))) { if (!t(".pins, .btn, .card-acts, .foot-acts")) projOpen(el.dataset.projopen); }
   else if (t("[data-projback]")) projBack();
   else if ((el = t("[data-projreveal]"))) send("projectreveal", { name: el.dataset.projreveal });
   else if ((el = t("[data-projcancel]"))) {
@@ -12216,7 +12362,7 @@ function show(view) {
 
 const empty = {
   containers: { title: "No containers yet", body: "Containers you start with <code>docker run</code> or Compose show up here, with the <code>kiri</code> context.", art: "cube" },
-  images: { title: "No images yet", body: "Images you pull or build show up here: <code>docker pull alpine</code>, or search above.", art: "stack" },
+  images: { title: "No images yet", body: "Images you pull or build show up here: <code>docker pull alpine</code>, or search above.", art: "package" },
   volumes: { title: "No volumes yet", body: "Named volumes from <code>docker volume create</code> or <code>-v name:/path</code> show up here.", art: "database" },
   networks: { title: "No networks yet", body: "Networks you create with <code>docker network create</code> show up here.", art: "network" },
   builds: { title: "No builds yet", body: "Builds you run with <code>docker build</code> show up here, with each step's time, cache and output.", art: "hammer" },
@@ -13817,7 +13963,7 @@ function blSecurity() {
   return scanView(img, { own: "this build" });
 }
 
-/* Scanning: Grype, run on the Mac against Kiri's store. One image's scan,
+/* Scanning: Grype, run on this computer against Kiri's store. One image's scan,
    keyed by its ID; the same view for a build and for an image's page. */
 const SEVS = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"];
 const sevKey = (s) => (SEVS.includes(s) ? s : "Unknown").toLowerCase();
@@ -13839,7 +13985,7 @@ function scanView(img, words) {
     const pct = st.phase === "scanner" ? st.pct : null;
     return `<div class="sc-run"><div class="sc-runline"><span class="sc-spin" aria-hidden="true"></span><b>${tr(SCAN_PHASE[st.phase] || "Starting the scan")}</b><span class="spacer"></span>${poweredBy()}</div>
       ${pct != null ? `<div class="pprog"><div class="pbar"><span style="width:${pct}%"></span></div><span class="num">${pct}%</span></div>` : `<div class="stripe"></div>`}
-      <p class="muted">${tr("Kiri runs Grype here on your Mac against the image in Kiri's store. The image isn't uploaded anywhere.")}</p></div>`;
+      <p class="muted">${tr("Kiri runs Grype here on your {host} against the image in Kiri's store. The image isn't uploaded anywhere.", { host: HOST })}</p></div>`;
   }
   if (st.open != null) {
     if (st.result?.scanned !== st.open) return `<div class="bl-loading muted">${tr("Opening the scan…")}</div>`;
@@ -13871,7 +14017,7 @@ const scannerOptions = (fresh) => `<fieldset class="sc-opts"><legend class="mute
     <label class="sc-opt"><input type="radio" name="scanner" value="grype" checked>
       <img src="${GRYPE_MARK}" alt="">
       <span><b>Grype</b> <span class="muted">· ${tr("Anchore, open source")}</span><br>
-      <span class="muted">${tr("Runs here on your Mac against Kiri's copy of the image; nothing is uploaded.")}${fresh ? tr(" The first scan downloads Grype and its database, about 230 MB (3 GB unpacked).") : ""}</span></span></label>
+      <span class="muted">${tr("Runs here on your {host} against Kiri's copy of the image; nothing is uploaded.", { host: HOST })}${fresh ? tr(" The first scan downloads Grype and its database, about 230 MB (3 GB unpacked).") : ""}</span></span></label>
   </fieldset>`;
 const scannerFresh = (id) => !ui.scans.get(id)?.history?.length && ![...ui.scans.values()].some((x) => x.history?.length);
 

@@ -475,7 +475,7 @@
   "Kiri is ready": "Kiri 已就绪",
   "Kiri is set up.": "Kiri 已设置完成。",
   "Kiri quit unexpectedly last time": "Kiri 上次意外退出",
-  "Kiri runs Grype here on your Mac against the image in Kiri's store. The image isn't uploaded anywhere.": "Kiri 在你的 Mac 本地运行 Grype，扫描 Kiri 存储中的镜像。镜像不会上传到任何地方。",
+  "Kiri runs Grype here on your {host} against the image in Kiri's store. The image isn't uploaded anywhere.": "Kiri 在本机用 Grype 扫描其仓库中的镜像；镜像不会被上传。",
   "Kiri runs Linux containers inside WSL, in a Linux of its own. Both choices run the same containers at the same speed; they differ in size and in what else you get.": "Kiri 在 WSL 中用一个专属的 Linux 运行 Linux 容器。两种选择运行的容器相同、速度相同，区别在于大小和附带的功能。",
   "Kiri runs Linux containers on Windows without Docker Desktop. It needs Windows Subsystem for Linux (WSL), Microsoft's own way to run Linux, which this PC doesn't have yet.": "Kiri 无需 Docker Desktop 即可在 Windows 上运行 Linux 容器。它需要适用于 Linux 的 Windows 子系统（WSL），这是 Microsoft 官方运行 Linux 的方式，而这台电脑尚未安装。",
   "Kiri sets itself up for your Windows account only.": "Kiri 只为你的 Windows 账户进行安装。",
@@ -904,7 +904,7 @@
   "Running: {cmd}": "运行中：{cmd}",
   "Runs": "运行",
   "Runs each command with {sh} in {name}; {cd} carries over. ↑ and ↓ go through earlier commands.": "在 {name} 中用 {sh} 运行每条命令；{cd} 会延续到下一条。用 ↑ 和 ↓ 浏览之前的命令。",
-  "Runs here on your Mac against Kiri's copy of the image; nothing is uploaded.": "在你的 Mac 本地针对 Kiri 中的镜像副本运行，不会上传任何内容。",
+  "Runs here on your {host} against Kiri's copy of the image; nothing is uploaded.": "在本机对 Kiri 中的镜像副本扫描；不会上传任何内容。",
   "Runs your containers": "运行你的容器",
   "SQL Server won't start without a strong password for its sa account, and its licence accepted.": "SQL Server 需要为 sa 账户设置强密码并接受其许可协议才能启动。",
   "Same as the window ({font})": "与窗口相同（{font}）",
@@ -1875,5 +1875,12 @@
   "Export image": "导出镜像",
   "Exported": "已导出",
   "Exported {name} to {file}": "已将 {name} 导出为 {file}",
-  "Could not export {name}: {error}": "无法导出 {name}：{error}"
+  "Could not export {name}: {error}": "无法导出 {name}：{error}",
+  "Upload cover…": "上传封面图",
+  "Change cover…": "更换封面图",
+  "Remove cover": "移除封面",
+  "Cover updated": "封面已更新",
+  "Cover removed": "封面已移除",
+  "Cover image is too large (max 512 KB)": "封面图过大（最大 512 KB）",
+  "That file isn't a supported image (PNG, JPEG, GIF or WebP)": "不支持该图片格式（仅 PNG、JPEG、GIF 或 WebP）"
 }
