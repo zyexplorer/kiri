@@ -34,12 +34,30 @@ pub const NOT_FOUND_HEADERS: &str = "Cache-Control: no-store";
 pub enum Answer {
     /// 200 with the page.
     Page,
+    /// 200 with a project's card cover (`/project-cover/{id}.{ext}`).
+    Cover { id: String },
     /// 404, nothing else.
     NotFound,
 }
 
 pub fn answer(method: &str, uri: &str) -> Answer {
-    if method.eq_ignore_ascii_case("GET") && uri == PAGE_URL { Answer::Page } else { Answer::NotFound }
+    if !method.eq_ignore_ascii_case("GET") {
+        return Answer::NotFound;
+    }
+    if uri == PAGE_URL {
+        return Answer::Page;
+    }
+    // https://kiri.invalid/project-cover/{id}.png  (query/hash ignored)
+    let Some(rest) = uri.strip_prefix("https://kiri.invalid/project-cover/") else {
+        return Answer::NotFound;
+    };
+    let stem = rest.split(['?', '#']).next().unwrap_or("");
+    let id = stem.split('.').next().unwrap_or("");
+    if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        Answer::Cover { id: id.to_owned() }
+    } else {
+        Answer::NotFound
+    }
 }
 
 /// Whether the window may go to `uri`. Only the page; and the error page,
@@ -88,7 +106,9 @@ mod tests {
     fn only_the_page_address_is_answered_with_the_page() {
         assert_eq!(answer("GET", PAGE_URL), Answer::Page);
         assert_eq!(answer("get", PAGE_URL), Answer::Page);
-        for uri in ["https://kiri.invalid/index.html", "https://kiri.invalid/?x=1", "https://kiri.invalid/favicon.ico", "http://kiri.invalid/", "https://kiri.invalid.example/", "https://other.invalid/"] {
+        assert_eq!(answer("GET", "https://kiri.invalid/project-cover/p1a2010cb23a.png"), Answer::Cover { id: "p1a2010cb23a".into() });
+        assert_eq!(answer("GET", "https://kiri.invalid/project-cover/p1.png?v=2"), Answer::Cover { id: "p1".into() });
+        for uri in ["https://kiri.invalid/index.html", "https://kiri.invalid/?x=1", "https://kiri.invalid/favicon.ico", "http://kiri.invalid/", "https://kiri.invalid.example/", "https://other.invalid/", "https://kiri.invalid/project-cover/", "https://kiri.invalid/project-cover/../x.png"] {
             assert_eq!(answer("GET", uri), Answer::NotFound, "{uri}");
         }
         assert_eq!(answer("POST", PAGE_URL), Answer::NotFound);

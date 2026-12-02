@@ -54,6 +54,7 @@ pub fn handle(
             | "projectrename"
             | "projectexec"
             | "projectnewfile"
+            | "projectcoverclear"
     ) {
         return false;
     }
@@ -65,7 +66,7 @@ pub fn handle(
         "projects" => emit(list_event(&state)),
         "projectadd" => match create_project(&state, value) {
             Ok(p) => {
-                emit(json!({"type": "project", "project": project_view(&p)}).to_string());
+                emit(json!({"type": "project", "project": project_view(&state, &p)}).to_string());
                 emit(list_event(&state));
                 emit(notice("ok", &format!("Created {}", p.name)));
             }
@@ -73,7 +74,7 @@ pub fn handle(
         },
         "projectimport" => match import_kit(&state, value) {
             Ok(p) => {
-                emit(json!({"type": "project", "project": project_view(&p)}).to_string());
+                emit(json!({"type": "project", "project": project_view(&state, &p)}).to_string());
                 emit(list_event(&state));
                 emit(notice("ok", &format!("Imported {}", p.name)));
             }
@@ -88,7 +89,7 @@ pub fn handle(
         },
         "projectscan" => match with_project(&state, id, |p| {
             p.missing = !Path::new(&p.root).is_dir();
-            Ok(project_view(p))
+            Ok(project_view(&state, p))
         }) {
             Ok(v) => emit(json!({"type": "project", "project": v}).to_string()),
             Err(e) => emit(err(&e)),
@@ -104,6 +105,14 @@ pub fn handle(
             Ok(v) => {
                 emit(json!({"type": "project", "project": v}).to_string());
                 emit(list_event(&state));
+            }
+            Err(e) => emit(err(&e)),
+        },
+        "projectcoverclear" => match clear_cover(&state, id) {
+            Ok(v) => {
+                emit(json!({"type": "project", "project": v}).to_string());
+                emit(list_event(&state));
+                emit(notice("ok", "Cover removed"));
             }
             Err(e) => emit(err(&e)),
         },
@@ -265,9 +274,21 @@ pub fn add_linked_path(
     });
     match create_project(state, &value) {
         Ok(p) => {
-            emit(json!({"type": "project", "project": project_view(&p)}).to_string());
+            emit(json!({"type": "project", "project": project_view(state, &p)}).to_string());
             emit(list_event(state));
             emit(notice("ok", &format!("Created {}", p.name)));
+        }
+        Err(e) => emit(err(&e)),
+    }
+}
+
+/// After the cover-image picker: store under `{DATA_ROOT}/cover/` and refresh the card.
+pub fn set_cover_path(state: &Path, id: &str, path: PathBuf, emit: impl Fn(String)) {
+    match set_cover(state, id, &path) {
+        Ok(v) => {
+            emit(json!({"type": "project", "project": v}).to_string());
+            emit(list_event(state));
+            emit(notice("ok", "Cover updated"));
         }
         Err(e) => emit(err(&e)),
     }
@@ -294,7 +315,7 @@ pub fn import_kit_path(state: &Path, path: PathBuf, emit: impl Fn(String)) {
     let value = json!({"path": path.to_string_lossy()});
     match import_kit(state, &value) {
         Ok(p) => {
-            emit(json!({"type": "project", "project": project_view(&p)}).to_string());
+            emit(json!({"type": "project", "project": project_view(state, &p)}).to_string());
             emit(list_event(state));
             emit(notice("ok", &format!("Imported {}", p.name)));
         }
@@ -343,6 +364,9 @@ struct Project {
     /// Accent colour for the card icon (`#RRGGBB`).
     #[serde(default = "default_color")]
     color: String,
+    /// Cover image extension under `{DATA_ROOT}/cover/cover.{ext}` (e.g. `jpg`). Empty = none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    cover: String,
     #[serde(default)]
     pins: Vec<Pin>,
     #[serde(default, skip_serializing)]
@@ -429,7 +453,7 @@ fn tree_for(state: &Path, id: &str) -> Vec<Value> {
 
 fn refresh_project(state: &Path, id: &str) -> String {
     match project_by_id(state, id) {
-        Ok(p) => json!({"type": "project", "project": project_view(&p)}).to_string(),
+        Ok(p) => json!({"type": "project", "project": project_view(state, &p)}).to_string(),
         Err(e) => err(&e),
     }
 }
@@ -496,7 +520,7 @@ fn list_event(state: &Path) -> String {
     for p in &mut store.projects {
         p.missing = !Path::new(&p.root).is_dir();
     }
-    let projects: Vec<Value> = store.projects.iter().map(project_view).collect();
+    let projects: Vec<Value> = store.projects.iter().map(|p| project_view(state, p)).collect();
     json!({
         "type": "projects",
         "projectsRoot": path_slash(&projects_data_root()),
@@ -505,10 +529,10 @@ fn list_event(state: &Path) -> String {
     .to_string()
 }
 
-fn project_view(p: &Project) -> Value {
+fn project_view(state: &Path, p: &Project) -> Value {
     let root = Path::new(&p.root);
     let targets = if root.is_dir() { scan_targets(root) } else { Vec::new() };
-    json!({
+    let mut v = json!({
         "id": p.id,
         "name": p.name,
         "code": p.code,
@@ -521,7 +545,35 @@ fn project_view(p: &Project) -> Value {
         "pins": p.pins,
         "missing": p.missing || !root.is_dir(),
         "targets": targets,
-    })
+    });
+    // Only the file extension (e.g. "png"). The page loads the bytes from
+    // https://kiri.invalid/project-cover/{id}.{ext} (Windows) or a data: URL
+    // (macOS / Linux) — never embed the image in the projects list event.
+    if !p.cover.is_empty() && resolve_cover_file(state, p).is_some() {
+        #[cfg(windows)]
+        {
+            v["cover"] = json!(p.cover);
+        }
+        #[cfg(not(windows))]
+        if let Some(url) = cover_data_url(state, p) {
+            v["cover"] = json!(url);
+        }
+    }
+    v
+}
+
+/// Bytes + MIME for the host-served cover URL (Windows WebView2).
+pub fn read_cover(state: &Path, id: &str) -> Option<(Vec<u8>, &'static str)> {
+    let p = project_by_id(state, id).ok()?;
+    let path = resolve_cover_file(state, &p)?;
+    let bytes = fs::read(path).ok()?;
+    let mime = match p.cover.as_str() {
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => "image/jpeg",
+    };
+    Some((bytes, mime))
 }
 
 fn project_by_id(state: &Path, id: &str) -> Result<Project, String> {
@@ -688,6 +740,7 @@ fn create_project(state: &Path, value: &Value) -> Result<Project, String> {
         summary,
         icon,
         color,
+        cover: String::new(),
         pins: Vec::new(),
         missing: false,
     };
@@ -704,6 +757,7 @@ fn remove_project(state: &Path, id: &str) -> Result<(), String> {
     };
     let p = store.projects.remove(idx);
     save_store(state, &store)?;
+    remove_cover_files(state, &p);
     if p.source == "kit" {
         let kit = kits_dir(state).join(&p.id);
         if kit.is_dir() {
@@ -992,7 +1046,7 @@ fn set_pins(state: &Path, id: &str, value: &Value) -> Result<Value, String> {
     with_project(state, id, |p| {
         let pins: Vec<Pin> = serde_json::from_value(value.get("pins").cloned().unwrap_or(json!([]))).map_err(|e| e.to_string())?;
         p.pins = pins;
-        Ok(project_view(p))
+        Ok(project_view(state, p))
     })
 }
 
@@ -1044,7 +1098,139 @@ fn set_meta(state: &Path, id: &str, value: &Value) -> Result<Value, String> {
         if let Some(c) = value.get("color").and_then(|v| v.as_str()) {
             p.color = sanitize_color(c);
         }
-        Ok(project_view(p))
+        Ok(project_view(state, p))
+    })
+}
+
+// —— cover ——
+
+/// Card covers stay small: enough for a square tile, not a photo library.
+const MAX_COVER_BYTES: u64 = 512 * 1024;
+
+/// `{DATA_ROOT}/cover` — project resource category next to `middleware/`, etc.
+fn cover_dir(p: &Project) -> PathBuf {
+    PathBuf::from(project_data_root(p)).join("cover")
+}
+
+fn cover_file_path(p: &Project, ext: &str) -> PathBuf {
+    cover_dir(p).join(format!("cover.{ext}"))
+}
+
+/// Pre-DATA_ROOT layout: `%LOCALAPPDATA%/Kiri/project-covers/{id}.{ext}`.
+fn legacy_cover_path(state: &Path, id: &str, ext: &str) -> PathBuf {
+    state.join("project-covers").join(format!("{id}.{ext}"))
+}
+
+fn remove_cover_files(state: &Path, p: &Project) {
+    if !p.cover.is_empty() {
+        let _ = fs::remove_file(legacy_cover_path(state, &p.id, &p.cover));
+    }
+    // Drop every cover.* in `{DATA_ROOT}/cover` (ext change / retries).
+    if let Ok(rd) = fs::read_dir(cover_dir(p)) {
+        for ent in rd.flatten() {
+            let name = ent.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("cover.") {
+                let _ = fs::remove_file(ent.path());
+            }
+        }
+    }
+}
+
+/// Detect PNG / JPEG / GIF / WebP from magic bytes → (ext, mime).
+fn sniff_image(bytes: &[u8]) -> Result<(&'static str, &'static str), String> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Ok(("png", "image/png"));
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Ok(("jpg", "image/jpeg"));
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Ok(("gif", "image/gif"));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Ok(("webp", "image/webp"));
+    }
+    Err("That file isn't a supported image (PNG, JPEG, GIF or WebP)".into())
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn encode_b64(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn resolve_cover_file(state: &Path, p: &Project) -> Option<PathBuf> {
+    if p.cover.is_empty() {
+        return None;
+    }
+    let dest = cover_file_path(p, &p.cover);
+    if dest.is_file() {
+        return Some(dest);
+    }
+    let legacy = legacy_cover_path(state, &p.id, &p.cover);
+    if legacy.is_file() {
+        // Move once into `{DATA_ROOT}/cover/`.
+        if let Some(parent) = dest.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if fs::rename(&legacy, &dest).is_ok() || (fs::copy(&legacy, &dest).is_ok() && fs::remove_file(&legacy).is_ok()) {
+            return Some(dest);
+        }
+        return Some(legacy);
+    }
+    None
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn cover_data_url(state: &Path, p: &Project) -> Option<String> {
+    let path = resolve_cover_file(state, p)?;
+    let bytes = fs::read(&path).ok()?;
+    let mime = match p.cover.as_str() {
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => "image/jpeg",
+    };
+    Some(format!("data:{mime};base64,{}", encode_b64(&bytes)))
+}
+
+fn set_cover(state: &Path, id: &str, src: &Path) -> Result<Value, String> {
+    let meta = fs::metadata(src).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("That file isn't a supported image (PNG, JPEG, GIF or WebP)".into());
+    }
+    if meta.len() > MAX_COVER_BYTES {
+        return Err("Cover image is too large (max 512 KB)".into());
+    }
+    let bytes = fs::read(src).map_err(|e| e.to_string())?;
+    let (ext, _) = sniff_image(&bytes)?;
+    with_project(state, id, |p| {
+        let dir = cover_dir(p);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        remove_cover_files(state, p);
+        fs::write(cover_file_path(p, ext), &bytes).map_err(|e| e.to_string())?;
+        p.cover = ext.to_owned();
+        Ok(project_view(state, p))
+    })
+}
+
+fn clear_cover(state: &Path, id: &str) -> Result<Value, String> {
+    with_project(state, id, |p| {
+        remove_cover_files(state, p);
+        p.cover.clear();
+        Ok(project_view(state, p))
     })
 }
 
@@ -1780,6 +1966,7 @@ fn import_kit(state: &Path, value: &Value) -> Result<Project, String> {
         summary: manifest.summary,
         icon: default_icon(),
         color: default_color(),
+        cover: String::new(),
         pins: manifest.pins,
         missing: false,
     };
@@ -1888,6 +2075,7 @@ mod tests {
             summary: String::new(),
             icon: default_icon(),
             color: default_color(),
+            cover: String::new(),
             pins: vec![],
             missing: false,
         });
@@ -2005,6 +2193,36 @@ mod tests {
         assert!(validate_project_code("产品").is_err());
         assert!(validate_project_code("1abc").is_err());
         assert_eq!(validate_project_code("SzDa_Web").unwrap(), "szda_web");
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn cover_set_and_clear_round_trip() {
+        let state = tempfile_dir();
+        let projects_root = state.join("kiri-projects");
+        // SAFETY: single-threaded test; restores env below.
+        unsafe { std::env::set_var("KIRI_PROJECTS_ROOT", &projects_root) };
+        let p = create_project(&state, &json!({"source": "workspace", "name": "cover-demo", "code": "coverdemo", "summary": ""})).unwrap();
+        let img = state.join("sample.png");
+        // Minimal valid 1×1 PNG.
+        let png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x05, 0xFE, 0x02, 0xFE, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        fs::write(&img, png).unwrap();
+        let view = set_cover(&state, &p.id, &img).unwrap();
+        let cover = view.get("cover").and_then(|v| v.as_str()).unwrap_or("");
+        #[cfg(windows)]
+        assert_eq!(cover, "png");
+        #[cfg(not(windows))]
+        assert!(cover.starts_with("data:image/png;base64,"), "{cover}");
+        let on_disk = cover_file_path(&p, "png");
+        assert!(on_disk.is_file(), "{}", on_disk.display());
+        assert!(on_disk.to_string_lossy().replace('\\', "/").contains("/kiri-projects/coverdemo/data/cover/cover.png"), "{}", on_disk.display());
+        assert!(read_cover(&state, &p.id).is_some());
+        let cleared = clear_cover(&state, &p.id).unwrap();
+        assert!(cleared.get("cover").is_none());
+        assert!(!on_disk.exists());
+        unsafe { std::env::remove_var("KIRI_PROJECTS_ROOT") };
         let _ = fs::remove_dir_all(&state);
     }
 

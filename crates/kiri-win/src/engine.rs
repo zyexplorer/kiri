@@ -1741,7 +1741,8 @@ pub fn on_message(msg: &str) {
         | "projectbuild" | "projectcompose" | "projectreveal" | "projecttree" | "projectexport"
         | "projectimport" | "projectadd" | "projectcancel"
         | "projectmkdir" | "projectrmpath" | "projectwrite" | "projectcopyin" | "projectpaste"
-        | "projectread" | "projectsave" | "projectrename" | "projectexec" | "projectnewfile" => {
+        | "projectread" | "projectsave" | "projectrename" | "projectexec" | "projectnewfile"
+        | "projectcoverclear" => {
             let (cmd, id, value) = (c.cmd.clone(), c.name.clone(), c.value);
             std::thread::spawn(move || {
                 let open_compose = {
@@ -1817,6 +1818,21 @@ pub fn on_message(msg: &str) {
                     }
                 });
             });
+        }
+        "projectcoveropen" => {
+            let id = c.name.clone();
+            crate::app::pick_file(
+                &tr("Upload cover…"),
+                &[(tr("Images"), "*.png;*.jpg;*.jpeg;*.gif;*.webp".to_owned())],
+                move |path| {
+                    let Some(path) = path else { return };
+                    std::thread::spawn(move || {
+                        if let Some(state) = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Kiri")) {
+                            crate::projects::set_cover_path(&state, &id, path, emit);
+                        }
+                    });
+                },
+            );
         }
         // Personal Markdown notes + per-image remarks (shared notes.rs).
         // Same arm as crates/kiri/src/ui/mod.rs — keep in sync when rebasing.

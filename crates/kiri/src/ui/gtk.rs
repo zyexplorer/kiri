@@ -290,6 +290,24 @@ pub(super) fn pick_kit_file(title: &str, done: impl FnOnce(Option<std::path::Pat
     });
 }
 
+/// Project card cover: one PNG / JPEG / GIF / WebP.
+pub(super) fn pick_cover_image(title: &str, done: impl FnOnce(Option<std::path::PathBuf>) + Send + 'static) {
+    let title = title.to_owned();
+    glib::MainContext::default().invoke(move || {
+        let parent = WINDOW.with(|v| v.borrow().clone());
+        let dialog = gtk::FileChooserNative::new(Some(&title), parent.as_ref(), gtk::FileChooserAction::Open, None, None);
+        let images = gtk::FileFilter::new();
+        images.set_name(Some("Images"));
+        for p in ["*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp"] {
+            images.add_pattern(p);
+        }
+        dialog.add_filter(images);
+        let picked = if dialog.run() == gtk::ResponseType::Accept { dialog.filename() } else { None };
+        dialog.destroy();
+        done(picked);
+    });
+}
+
 pub(super) fn pick_kit_save(title: &str, suggested: &str, done: impl FnOnce(Option<std::path::PathBuf>) + Send + 'static) {
     pick_save(title, suggested, "Kiri kits", "*.kirikit", done);
 }

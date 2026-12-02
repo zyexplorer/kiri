@@ -456,6 +456,14 @@ pub(super) fn pick_kit_file(title: &str, done: impl FnOnce(Option<std::path::Pat
     });
 }
 
+/// Project card cover: one PNG / JPEG / GIF / WebP.
+pub(super) fn pick_cover_image(title: &str, done: impl FnOnce(Option<std::path::PathBuf>) + Send + 'static) {
+    let title = title.to_owned();
+    DispatchQueue::main().exec_async(move || {
+        done(open_panel(&title, false, Some(&["png", "jpg", "jpeg", "gif", "webp"]), false));
+    });
+}
+
 /// Export kit: save panel with a suggested name.
 pub(super) fn pick_kit_save(title: &str, suggested: &str, done: impl FnOnce(Option<std::path::PathBuf>) + Send + 'static) {
     pick_save(title, suggested, "kirikit", done);

@@ -1091,6 +1091,17 @@ unsafe fn serve_page(wv: &ICoreWebView2, env: &ICoreWebView2Environment) -> wind
                         let stream = SHCreateMemStream(Some(&body)).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY))?;
                         env.CreateWebResourceResponse(&stream, 200, w!("OK"), &HSTRING::from(crate::page::PAGE_HEADERS))?
                     }
+                    crate::page::Answer::Cover { id } => {
+                        let state = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Kiri"));
+                        match state.and_then(|s| crate::projects::read_cover(&s, &id)) {
+                            Some((bytes, mime)) => {
+                                let stream = SHCreateMemStream(Some(&bytes)).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY))?;
+                                let headers = format!("Content-Type: {mime}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff");
+                                env.CreateWebResourceResponse(&stream, 200, w!("OK"), &HSTRING::from(headers))?
+                            }
+                            None => env.CreateWebResourceResponse(None::<&IStream>, 404, w!("Not Found"), &HSTRING::from(crate::page::NOT_FOUND_HEADERS))?,
+                        }
+                    }
                     crate::page::Answer::NotFound => env.CreateWebResourceResponse(None::<&IStream>, 404, w!("Not Found"), &HSTRING::from(crate::page::NOT_FOUND_HEADERS))?,
                 };
                 args.SetResponse(&response)

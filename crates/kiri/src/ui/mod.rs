@@ -2842,7 +2842,8 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
         | "projectbuild" | "projectcompose" | "projectreveal" | "projecttree" | "projectexport"
         | "projectimport" | "projectadd" | "projectcancel"
         | "projectmkdir" | "projectrmpath" | "projectwrite" | "projectcopyin" | "projectpaste"
-        | "projectread" | "projectsave" | "projectrename" | "projectexec" | "projectnewfile" => {
+        | "projectread" | "projectsave" | "projectrename" | "projectexec" | "projectnewfile"
+        | "projectcoverclear" => {
             let (cmd, id, value) = (msg.cmd.clone(), msg.name.clone(), msg.value);
             std::thread::spawn(move || {
                 let open_compose = {
@@ -2921,6 +2922,18 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
                 std::thread::spawn(move || {
                     if let Some(state) = state_dir() {
                         projects::export_kit_to(&state, &id, path, emit);
+                    }
+                });
+            });
+            Ok(())
+        }
+        "projectcoveropen" => {
+            let id = msg.name.clone();
+            window::pick_cover_image(&tr("Upload cover…"), move |path| {
+                let Some(path) = path else { return };
+                std::thread::spawn(move || {
+                    if let Some(state) = state_dir() {
+                        projects::set_cover_path(&state, &id, path, emit);
                     }
                 });
             });
