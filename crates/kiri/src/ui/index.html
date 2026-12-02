@@ -4864,7 +4864,7 @@ const ZH = {
   "Loading…": "加载中…",
   "Remove project {name}?": "移除项目 {name}？",
   "The imported kit files are deleted. Linked folders on disk are left alone.": "会删除已导入的物料包文件；本机链接的目录不会动。",
-  "Only the bookmark is removed. Your folder on disk is left alone.": "只移除书签，磁盘上的目录不会动。",
+  "Only this project entry and its own data under kiri-projects are removed. The linked materials folder stays, including when other projects share it.": "只移除本项目登记及其在 kiri-projects 下的自有数据；关联的物料目录会保留，即使其它项目也关联同一目录。",
   "Editor": "编辑器",
   "Terminal": "终端",
   "New terminal": "新建终端",
@@ -6509,7 +6509,7 @@ const ZH_TW = {
   "Loading…": "載入中…",
   "Remove project {name}?": "移除專案 {name}？",
   "The imported kit files are deleted. Linked folders on disk are left alone.": "會刪除已匯入的物料包檔案；本機連結的目錄不會動。",
-  "Only the bookmark is removed. Your folder on disk is left alone.": "只移除書籤，磁碟上的目錄不會動。",
+  "Only this project entry and its own data under kiri-projects are removed. The linked materials folder stays, including when other projects share it.": "只移除本專案登記及其在 kiri-projects 下的自有資料；關聯的物料目錄會保留，即使其它專案也關聯同一目錄。",
   "Editor": "編輯器",
   "Terminal": "終端",
   "New terminal": "新建終端",
@@ -12237,7 +12237,7 @@ function projClick(t) {
     evStop(el);
     const id = el.dataset.projrm, p = projOf(id);
     const note = p?.source === "linked"
-      ? tr("Only the bookmark is removed. Your folder on disk is left alone.")
+      ? tr("Only this project entry and its own data under kiri-projects are removed. The linked materials folder stays, including when other projects share it.")
       : tr("Project files in Kiri are deleted. Linked folders on disk are left alone.");
     confirmRemove(tr("Remove project {name}?", { name: esc(p?.name || id) }), note, tr("Remove"), () => send("projectremove", { name: id }));
   }

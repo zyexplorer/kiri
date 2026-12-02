@@ -717,9 +717,9 @@ fn create_project(state: &Path, value: &Value) -> Result<Project, String> {
         if !path.is_dir() {
             return Err("Not a directory".into());
         }
-        if store.projects.iter().any(|p| paths_equal(Path::new(&p.root), &path)) {
-            return Err("That folder is already a project".into());
-        }
+        // Several projects may link the same materials folder: each keeps its
+        // own name/code and DATA_ROOT (`kiri-projects/{code}/data`). Runtime
+        // isolation is by code, not by owning the folder exclusively.
         ("linked".into(), path.to_string_lossy().into_owned())
     } else {
         // Workspace root is ~/.kiri(-dev)/projects/<code>, not the display name.
@@ -756,20 +756,50 @@ fn remove_project(state: &Path, id: &str) -> Result<(), String> {
         return Err("Project not found".into());
     };
     let p = store.projects.remove(idx);
+    // Snapshot who still points at this materials folder *after* we drop `p`.
+    let others_share_root = store.projects.iter().any(|o| paths_equal(Path::new(&o.root), Path::new(&p.root)));
     save_store(state, &store)?;
-    remove_cover_files(state, &p);
-    if p.source == "kit" {
-        let kit = kits_dir(state).join(&p.id);
-        if kit.is_dir() {
-            let _ = fs::remove_dir_all(&kit);
+    // Covers + runtime data live under kiri-projects/{code}/ — unique per project
+    // code, never shared with another card that only links the same materials root.
+    // Do not call remove_cover_files here: it goes through project_data_root()
+    // which create_dir_all's the tree we are about to wipe.
+    if !p.cover.is_empty() {
+        let _ = fs::remove_file(legacy_cover_path(state, &p.id, &p.cover));
+    }
+    remove_project_data_dir(&p);
+    match p.source.as_str() {
+        "kit" => {
+            let kit = kits_dir(state).join(&p.id);
+            if kit.is_dir() {
+                let _ = fs::remove_dir_all(&kit);
+            }
         }
-    } else if p.source == "workspace" {
-        let root = PathBuf::from(&p.root);
-        if root.starts_with(workspaces_dir(state)) && root.is_dir() {
-            let _ = fs::remove_dir_all(&root);
+        "workspace" => {
+            let root = PathBuf::from(&p.root);
+            // Owned copy under Kiri's projects/; only remove when nothing else
+            // still lists this path (defensive — codes are unique so roots are too).
+            if !others_share_root && root.starts_with(workspaces_dir(state)) && root.is_dir() {
+                let _ = fs::remove_dir_all(&root);
+            }
         }
+        // "linked": materials folder is the user's. Never delete it — other
+        // projects may still link the same tree, and even alone we leave disk alone.
+        _ => {}
     }
     Ok(())
+}
+
+/// `kiri-projects/{code}/` for this project (data, cover, …). Safe to wipe on
+/// remove: slug is unique and not the linked materials root.
+fn remove_project_data_dir(p: &Project) {
+    let slug = project_data_slug(p);
+    if slug.is_empty() {
+        return;
+    }
+    let dir = projects_data_root().join(&slug);
+    if dir.is_dir() {
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 fn mkdir_in(state: &Path, id: &str, value: &Value) -> Result<(), String> {
@@ -2043,6 +2073,120 @@ mod tests {
             assert!(!fixed.projects[0].root.starts_with(r"\\?\"));
             assert_eq!(fixed.projects[0].root, p.root);
         }
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn linked_projects_may_share_the_same_materials_folder() {
+        let state = tempfile_dir();
+        let projects_root = state.join("kiri-projects");
+        // SAFETY: single-threaded test; restores env below.
+        unsafe { std::env::set_var("KIRI_PROJECTS_ROOT", &projects_root) };
+        let dir = state.join("shared-materials");
+        fs::create_dir_all(&dir).unwrap();
+        let a = create_project(
+            &state,
+            &json!({
+                "source": "linked",
+                "root": dir.to_string_lossy(),
+                "name": "项目甲",
+                "code": "proj-a",
+                "summary": ""
+            }),
+        )
+        .unwrap();
+        let b = create_project(
+            &state,
+            &json!({
+                "source": "linked",
+                "root": dir.to_string_lossy(),
+                "name": "项目乙",
+                "code": "proj-b",
+                "summary": ""
+            }),
+        )
+        .unwrap();
+        assert!(paths_equal(Path::new(&a.root), Path::new(&b.root)));
+        assert_ne!(a.id, b.id);
+        assert_ne!(project_data_root(&a), project_data_root(&b));
+        assert!(project_data_root(&a).replace('\\', "/").contains("/kiri-projects/proj-a/data"));
+        assert!(project_data_root(&b).replace('\\', "/").contains("/kiri-projects/proj-b/data"));
+        // Name / code uniqueness still apply.
+        assert!(create_project(
+            &state,
+            &json!({
+                "source": "linked",
+                "root": dir.to_string_lossy(),
+                "name": "项目甲",
+                "code": "proj-c",
+                "summary": ""
+            }),
+        )
+        .is_err());
+        assert!(create_project(
+            &state,
+            &json!({
+                "source": "linked",
+                "root": dir.to_string_lossy(),
+                "name": "项目丙",
+                "code": "proj-a",
+                "summary": ""
+            }),
+        )
+        .is_err());
+        unsafe { std::env::remove_var("KIRI_PROJECTS_ROOT") };
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn removing_one_linked_project_keeps_shared_materials_and_peer_data() {
+        let state = tempfile_dir();
+        let projects_root = state.join("kiri-projects");
+        fs::create_dir_all(&projects_root).unwrap();
+        // SAFETY: single-threaded test; restores env below.
+        unsafe { std::env::set_var("KIRI_PROJECTS_ROOT", &projects_root) };
+        let dir = state.join("shared-materials");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("readme.md"), b"shared").unwrap();
+        let a = create_project(
+            &state,
+            &json!({
+                "source": "linked",
+                "root": dir.to_string_lossy(),
+                "name": "proj-a",
+                "code": "share-a",
+                "summary": ""
+            }),
+        )
+        .unwrap();
+        let b = create_project(
+            &state,
+            &json!({
+                "source": "linked",
+                "root": dir.to_string_lossy(),
+                "name": "proj-b",
+                "code": "share-b",
+                "summary": ""
+            }),
+        )
+        .unwrap();
+        let a_slug = projects_root.join("share-a");
+        let a_data = a_slug.join("data");
+        let b_data = projects_root.join("share-b").join("data");
+        fs::create_dir_all(&a_data).unwrap();
+        fs::create_dir_all(&b_data).unwrap();
+        fs::write(a_data.join("only-a.txt"), b"a").unwrap();
+        fs::write(b_data.join("only-b.txt"), b"b").unwrap();
+        remove_project(&state, &a.id).unwrap();
+        assert!(dir.is_dir(), "shared materials folder must remain");
+        assert!(dir.join("readme.md").is_file());
+        assert!(!a_slug.exists(), "removed project's kiri-projects/{{code}} goes away: {}", a_slug.display());
+        assert!(b_data.join("only-b.txt").is_file(), "peer's DATA_ROOT stays");
+        let left = load_store(&state);
+        assert_eq!(left.projects.len(), 1);
+        assert_eq!(left.projects[0].id, b.id);
+        assert!(paths_equal(Path::new(&left.projects[0].root), &dir));
+        unsafe { std::env::remove_var("KIRI_PROJECTS_ROOT") };
         let _ = fs::remove_dir_all(&state);
     }
 
