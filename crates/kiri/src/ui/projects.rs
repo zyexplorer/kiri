@@ -499,6 +499,50 @@ fn normalize_store_roots(store: &mut Store) -> bool {
     changed
 }
 
+/// Move legacy blank workspaces from `%LOCALAPPDATA%/Kiri/projects/{code}`
+/// into `kiri-projects/{code}/data` so uploads share the same tree as DATA_ROOT.
+fn migrate_workspace_roots_to_data(state: &Path, store: &mut Store) -> bool {
+    let legacy = workspaces_dir(state);
+    let mut changed = false;
+    for p in &mut store.projects {
+        if p.source != "workspace" {
+            continue;
+        }
+        let old_root = PathBuf::from(&p.root);
+        let target = projects_data_root().join(project_data_slug(p)).join("data");
+        if paths_equal(&old_root, &target) {
+            continue;
+        }
+        if !old_root.starts_with(&legacy) || !old_root.is_dir() {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if !target.exists() {
+            if let Err(e) = fs::rename(&old_root, &target) {
+                eprintln!("kiri: migrate workspace {} → {}: {e}", old_root.display(), target.display());
+                continue;
+            }
+        } else if dir_is_empty(&target) {
+            let _ = fs::remove_dir(&target);
+            if let Err(e) = fs::rename(&old_root, &target) {
+                eprintln!("kiri: migrate workspace {} → {}: {e}", old_root.display(), target.display());
+                continue;
+            }
+        }
+        // Target already has materials: point the card at it and leave the
+        // legacy folder alone (do not risk deleting user files).
+        p.root = target.to_string_lossy().into_owned();
+        changed = true;
+    }
+    changed
+}
+
+fn dir_is_empty(path: &Path) -> bool {
+    fs::read_dir(path).map(|mut it| it.next().is_none()).unwrap_or(false)
+}
+
 fn save_store(state: &Path, store: &Store) -> Result<(), String> {
     let path = store_path(state);
     let tmp = path.with_extension("json.tmp");
@@ -514,7 +558,9 @@ fn new_id() -> String {
 
 fn list_event(state: &Path) -> String {
     let mut store = load_store(state);
-    if normalize_store_roots(&mut store) {
+    let mut dirty = normalize_store_roots(&mut store);
+    dirty |= migrate_workspace_roots_to_data(state, &mut store);
+    if dirty {
         let _ = save_store(state, &store);
     }
     for p in &mut store.projects {
@@ -679,8 +725,8 @@ fn project_data_root(p: &Project) -> String {
     path_slash(&dir)
 }
 
-/// Folder name under `projects/`: the project's ASCII `code` (Unicode display
-/// names must not become path segments).
+/// ASCII folder slug for a blank workspace (`kiri-projects/{code}/data`).
+/// Unicode display names must not become path segments.
 fn workspace_folder_name(code: &str) -> Result<String, String> {
     validate_project_code(code)
 }
@@ -722,10 +768,11 @@ fn create_project(state: &Path, value: &Value) -> Result<Project, String> {
         // isolation is by code, not by owning the folder exclusively.
         ("linked".into(), path.to_string_lossy().into_owned())
     } else {
-        // Workspace root is ~/.kiri(-dev)/projects/<code>, not the display name.
+        // Blank workspace: materials live in DATA_ROOT (`kiri-projects/{code}/data`),
+        // same tree scripts/containers use — not under %LOCALAPPDATA%/Kiri/projects.
         let dir_name = workspace_folder_name(&code)?;
-        let root = workspaces_dir(state).join(&dir_name);
-        if root.exists() || store.projects.iter().any(|p| Path::new(&p.root) == root) {
+        let root = projects_data_root().join(&dir_name).join("data");
+        if store.projects.iter().any(|p| paths_equal(Path::new(&p.root), &root)) {
             return Err("A project with that code already exists".into());
         }
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
@@ -775,10 +822,11 @@ fn remove_project(state: &Path, id: &str) -> Result<(), String> {
             }
         }
         "workspace" => {
+            // New blanks use kiri-projects/{code}/ (cleared above). Legacy blanks
+            // still under %LOCALAPPDATA%/Kiri/projects/{code} need a separate wipe.
             let root = PathBuf::from(&p.root);
-            // Owned copy under Kiri's projects/; only remove when nothing else
-            // still lists this path (defensive — codes are unique so roots are too).
-            if !others_share_root && root.starts_with(workspaces_dir(state)) && root.is_dir() {
+            let legacy = workspaces_dir(state);
+            if !others_share_root && root.starts_with(&legacy) && root.is_dir() {
                 let _ = fs::remove_dir_all(&root);
             }
         }
@@ -1103,18 +1151,28 @@ fn set_meta(state: &Path, id: &str, value: &Value) -> Result<Value, String> {
             p.name = n;
         }
         if let Some(code) = new_code {
-            // Workspace folders are keyed by code; renaming the code moves the dir.
+            // Workspace folders are keyed by code; renaming the code moves the home.
             if p.source == "workspace" && code != p.code {
+                let old_slug = project_data_slug(p);
+                let old_home = projects_data_root().join(&old_slug);
+                let new_home = projects_data_root().join(&code);
+                let new_root = new_home.join("data");
                 let old_root = PathBuf::from(&p.root);
-                let new_root = workspaces_dir(state).join(&code);
-                if new_root != old_root {
-                    if new_root.exists() {
-                        return Err("A project with that code already exists".into());
-                    }
-                    if old_root.is_dir() && old_root.starts_with(workspaces_dir(state)) {
-                        fs::rename(&old_root, &new_root).map_err(|e| e.to_string())?;
-                        p.root = new_root.to_string_lossy().into_owned();
-                    }
+                let legacy = workspaces_dir(state);
+                if new_home.exists() || new_root.exists() {
+                    return Err("A project with that code already exists".into());
+                }
+                if old_home.is_dir() {
+                    fs::rename(&old_home, &new_home).map_err(|e| e.to_string())?;
+                    p.root = new_root.to_string_lossy().into_owned();
+                } else if old_root.is_dir() && old_root.starts_with(&legacy) {
+                    // Legacy blank under %LOCALAPPDATA%/Kiri/projects/{code}.
+                    fs::create_dir_all(&new_root).map_err(|e| e.to_string())?;
+                    fs::rename(&old_root, &new_root).map_err(|e| e.to_string())?;
+                    p.root = new_root.to_string_lossy().into_owned();
+                } else {
+                    fs::create_dir_all(&new_root).map_err(|e| e.to_string())?;
+                    p.root = new_root.to_string_lossy().into_owned();
                 }
             }
             p.code = code;
@@ -2318,25 +2376,68 @@ mod tests {
         assert!(imported_targets.iter().any(|t| t.path == "apps.sh"));
         assert!(!imported_targets.iter().any(|t| t.path.contains("context")));
 
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn blank_workspace_uses_projects_data_root() {
+        let state = tempfile_dir();
+        let projects_root = state.join("kiri-projects");
+        // SAFETY: single-threaded test; restores env below.
+        unsafe { std::env::set_var("KIRI_PROJECTS_ROOT", &projects_root) };
         let blank = create_project(&state, &json!({"source": "workspace", "name": "blank", "code": "blank", "summary": ""})).unwrap();
         assert_eq!(blank.source, "workspace");
         assert!(Path::new(&blank.root).is_dir());
-        assert_eq!(Path::new(&blank.root).file_name().and_then(|s| s.to_str()), Some("blank"));
+        assert_eq!(Path::new(&blank.root).file_name().and_then(|s| s.to_str()), Some("data"));
+        let blank_slash = blank.root.replace('\\', "/");
+        assert!(blank_slash.contains("/kiri-projects/blank/data"), "{blank_slash}");
+        assert_eq!(project_data_root(&blank).replace('\\', "/"), blank_slash);
         write_in(&state, &blank.id, &json!({"path": "hello.sh", "base64": "IyEvYmluL2Jhc2gK"})).unwrap();
         assert!(Path::new(&blank.root).join("hello.sh").is_file());
-        // Display name may be Chinese; workspace folder and DATA_ROOT use ASCII code.
+        // Display name may be Chinese; DATA_ROOT uses ASCII code.
         let cn = create_project(&state, &json!({"source": "workspace", "name": "产品档案", "code": "szda", "summary": ""})).unwrap();
         assert_eq!(cn.code, "szda");
-        assert_eq!(Path::new(&cn.root).file_name().and_then(|s| s.to_str()), Some("szda"));
+        assert_eq!(Path::new(&cn.root).file_name().and_then(|s| s.to_str()), Some("data"));
         assert_eq!(project_data_slug(&cn), "szda");
         let data = project_data_root(&cn);
         assert!(data.replace('\\', "/").contains("/kiri-projects/szda/data"), "{data}");
+        assert_eq!(cn.root.replace('\\', "/"), data.replace('\\', "/"));
         assert!(Path::new(&data).is_dir());
         assert!(create_project(&state, &json!({"source": "workspace", "name": "blank", "code": "blank-2", "summary": ""})).is_err());
         assert!(create_project(&state, &json!({"source": "workspace", "name": "other", "code": "szda", "summary": ""})).is_err());
         assert!(validate_project_code("产品").is_err());
         assert!(validate_project_code("1abc").is_err());
         assert_eq!(validate_project_code("SzDa_Web").unwrap(), "szda_web");
+
+        // Legacy blank under state/projects/{code} migrates on list.
+        let legacy_code = "legacyblank";
+        let legacy_root = workspaces_dir(&state).join(legacy_code);
+        fs::create_dir_all(&legacy_root).unwrap();
+        fs::write(legacy_root.join("note.txt"), "hi\n").unwrap();
+        let mut store = load_store(&state);
+        store.projects.push(Project {
+            id: "plegacy".into(),
+            name: "Legacy Blank".into(),
+            code: legacy_code.into(),
+            source: "workspace".into(),
+            root: legacy_root.to_string_lossy().into_owned(),
+            summary: String::new(),
+            icon: default_icon(),
+            color: default_color(),
+            cover: String::new(),
+            pins: vec![],
+            missing: false,
+        });
+        save_store(&state, &store).unwrap();
+        let _ = list_event(&state);
+        let store = load_store(&state);
+        let migrated = store.projects.iter().find(|p| p.id == "plegacy").unwrap();
+        let want = projects_root.join(legacy_code).join("data");
+        assert!(paths_equal(Path::new(&migrated.root), &want), "{} vs {}", migrated.root, want.display());
+        assert!(want.join("note.txt").is_file());
+        assert!(!legacy_root.exists());
+
+        unsafe { std::env::remove_var("KIRI_PROJECTS_ROOT") };
         let _ = fs::remove_dir_all(&state);
     }
 
