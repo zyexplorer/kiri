@@ -35,9 +35,9 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 /// A frame: kind, connection id (u32 BE), length (u32 BE), then the data.
@@ -81,6 +81,11 @@ const LIMIT: usize = 2 * WINDOW;
 /// socket), or about as long waiting on its lock behind another; 5 s more
 /// so one that would just make it is not killed.
 const START_LIMIT: Duration = Duration::from_secs(25);
+/// How long a socket that refuses connections is retried after a start
+/// returns before concluding the daemon created it and exited. A healthy
+/// daemon takes milliseconds between bind and listen (or to remove a stale
+/// socket under systemd), never the full START_LIMIT.
+const REFUSED_LIMIT: Duration = Duration::from_secs(1);
 /// After a start failed, connections within this get its reason at once,
 /// rather than each starting the engine again. Doubled after each failed
 /// start in a row, up to RETRY_MOST: an engine that exits as it starts
@@ -98,11 +103,35 @@ const LOG: &str = "/var/log/kiri.log";
 
 type Out = Arc<Mutex<dyn Write + Send>>;
 
+const USAGE: &str = "usage: kiri bridge [--socket PATH]";
+
 pub fn run(args: &[String]) -> io::Result<()> {
-    let socket = match args.iter().position(|a| a == "--socket").and_then(|i| args.get(i + 1)) {
-        Some(s) => PathBuf::from(s),
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
+        || matches!(args.first().map(String::as_str), Some("help"))
+    {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let mut socket_opt = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--socket" => {
+                socket_opt = Some(
+                    it.next()
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from)
+                        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, USAGE))?,
+                );
+            }
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+        }
+    }
+    let socket = match socket_opt {
+        Some(s) => s,
         None => crate::daemon::socket_path()?,
     };
+    crate::daemon::raise_open_files();
     let out: Out = Arc::new(Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout())));
     let mut starter = Starter::new(socket, Box::new(start_engine), PathBuf::from(LOG));
     starter.tell = Some(teller(out.clone()));
@@ -119,22 +148,159 @@ fn teller(out: Out) -> Box<dyn Fn(&str) + Send + Sync> {
     })
 }
 
-/// One connection, as the frame reader sees it.
+/// One connection, shared between the frame reader and its worker threads so
+/// completion of both half-closes (`EOF` in and `EOF` out), an explicit
+/// `CLOSE`, a connection failure, or bridge exit always removes the entry and
+/// shuts down the Unix socket.
 struct Conn {
     /// To its writer thread, which has its own unbounded queue: what bounds
-    /// it is `queued`, which the credit keeps under WINDOW.
-    tx: Sender<Op>,
+    /// it is `queued`, which the credit keeps under WINDOW. Cleared once
+    /// `EOF` has been forwarded.
+    tx: Option<Sender<Op>>,
     queued: Arc<AtomicUsize>,
     /// Credit for its replies, when kiri-win asked for flow control.
     window: Option<Arc<Window>>,
+    /// Connected daemon socket handle, kept so a `CLOSE` arriving after the
+    /// writer already exited on `Op::Eof` can still `shutdown(Both)` to wake
+    /// a `replies` thread blocked in `read()`.
+    stream: Option<UnixStream>,
+}
+
+#[derive(Default)]
+struct ConnsState {
+    closed: bool,
+    entries: HashMap<u32, Conn>,
+}
+
+#[derive(Default)]
+struct Conns(Mutex<ConnsState>);
+
+struct CloseAll(Arc<Conns>);
+
+impl Drop for CloseAll {
+    fn drop(&mut self) {
+        self.0.close_all();
+    }
+}
+
+impl Conns {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ConnsState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn open(&self, id: u32, credit: bool) -> Option<(Receiver<Op>, Arc<AtomicUsize>, Option<Arc<Window>>)> {
+        let (tx, rx) = channel::<Op>();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let window = credit.then(|| Arc::new(Window::default()));
+        let prev = {
+            let mut st = self.lock();
+            if st.closed {
+                return None;
+            }
+            st.entries.insert(
+                id,
+                Conn {
+                    tx: Some(tx),
+                    queued: queued.clone(),
+                    window: window.clone(),
+                    stream: None,
+                },
+            )
+        };
+        if let Some(prev) = prev {
+            Self::teardown(prev);
+        }
+        Some((rx, queued, window))
+    }
+
+    /// Stores `stream` on `id` if the connection is still open; otherwise
+    /// shuts `stream` down immediately because `id` closed while connecting.
+    fn attach(&self, id: u32, stream: UnixStream) -> bool {
+        let (attached, displaced) = {
+            let mut st = self.lock();
+            if st.closed {
+                (false, Some(stream))
+            } else {
+                match st.entries.get_mut(&id) {
+                    Some(c) => (true, c.stream.replace(stream)),
+                    None => (false, Some(stream)),
+                }
+            }
+        };
+        if let Some(s) = displaced {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+        attached
+    }
+
+    /// Shuts down and drops the stored socket handle while leaving `tx` in
+    /// place so `writer` can finish acknowledging queued `DATA` frames.
+    fn drop_stream(&self, id: u32) {
+        let stream = self.lock().entries.get_mut(&id).and_then(|c| c.stream.take());
+        if let Some(s) = stream {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn ack(&self, id: u32, n: usize) {
+        let window = self.lock().entries.get(&id).and_then(|c| c.window.clone());
+        if let Some(w) = window {
+            w.ack(n);
+        }
+    }
+
+    fn sender_and_queued(&self, id: u32, take_tx: bool) -> Option<(Sender<Op>, Arc<AtomicUsize>)> {
+        let mut st = self.lock();
+        let c = st.entries.get_mut(&id)?;
+        let tx = if take_tx { c.tx.take()? } else { c.tx.clone()? };
+        Some((tx, c.queued.clone()))
+    }
+
+    fn close(&self, id: u32) -> bool {
+        let removed = self.lock().entries.remove(&id);
+        let Some(c) = removed else { return false };
+        Self::teardown(c);
+        true
+    }
+
+    fn close_all(&self) {
+        let entries = {
+            let mut st = self.lock();
+            st.closed = true;
+            std::mem::take(&mut st.entries)
+        };
+        for (_, c) in entries {
+            Self::teardown(c);
+        }
+    }
+
+    fn teardown(c: Conn) {
+        drop(c.tx);
+        if let Some(w) = c.window {
+            w.close();
+        }
+        if let Some(s) = c.stream {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.lock().entries.len()
+    }
 }
 
 /// Relays the frames on `input` until it ends (kiri-win has gone; its
 /// connections go too).
-fn serve(mut input: impl Read, out: &Out, starter: &Arc<Starter>) -> io::Result<()> {
+fn serve(input: impl Read, out: &Out, starter: &Arc<Starter>) -> io::Result<()> {
+    let conns = Arc::new(Conns::default());
+    serve_with(input, out, starter, &conns)
+}
+
+fn serve_with(mut input: impl Read, out: &Out, starter: &Arc<Starter>, conns: &Arc<Conns>) -> io::Result<()> {
+    let _close = CloseAll(conns.clone());
     // Hello: this bridge does flow control, and (1) answers PING.
     send(out, ACK, 0, &[1])?;
-    let mut conns: HashMap<u32, Conn> = HashMap::new();
     while let Some((kind, id, data)) = read_frame(&mut input)? {
         match kind {
             // The connect is the writer's, on its own thread: one that waits
@@ -142,51 +308,42 @@ fn serve(mut input: impl Read, out: &Out, starter: &Arc<Starter>) -> io::Result<
             // that comes meanwhile waits in its queue.
             OPEN => {
                 let credit = data.first() == Some(&1);
-                let (tx, rx) = channel::<Op>();
-                let queued = Arc::new(AtomicUsize::new(0));
-                let window = credit.then(|| Arc::new(Window::default()));
-                conns.insert(id, Conn { tx, queued: queued.clone(), window: window.clone() });
-                let (out, starter) = (out.clone(), starter.clone());
-                std::thread::Builder::new().name("kiri-bridge-w".into()).spawn(move || writer(id, &starter, &rx, &queued, &out, credit, window))?;
+                let Some((rx, queued, window)) = conns.open(id, credit) else { continue };
+                let (out_w, starter_w, conns_w) = (out.clone(), starter.clone(), conns.clone());
+                if let Err(e) = std::thread::Builder::new()
+                    .name("kiri-bridge-w".into())
+                    .spawn(move || writer(id, &starter_w, &conns_w, rx, &queued, &out_w, credit, window))
+                {
+                    conns.close(id);
+                    let why = format!("the bridge could not start a writer thread ({e})");
+                    let why = why.as_bytes();
+                    send(out, CLOSE, id, &why[..why.len().min(4096)])?;
+                }
             }
             PING => send(out, PING, 0, &[])?,
             ACK => {
-                if let (Some(w), Some(n)) = (conns.get(&id).and_then(|c| c.window.as_ref()), ack_count(&data)) {
-                    w.ack(n);
+                if let Some(n) = ack_count(&data) {
+                    conns.ack(id, n);
                 }
             }
-            DATA | EOF | CLOSE => {
-                let Some(c) = conns.get(&id) else { continue };
-                let op = match kind {
-                    DATA => Op::Data(data),
-                    EOF => Op::Eof,
-                    _ => Op::Close,
-                };
+            CLOSE => {
+                conns.close(id);
+            }
+            DATA | EOF => {
+                let Some((tx, queued)) = conns.sender_and_queued(id, kind == EOF) else { continue };
+                let op = if kind == DATA { Op::Data(data) } else { Op::Eof };
                 let len = if let Op::Data(d) = &op { d.len() } else { 0 };
                 // Past the window: kiri-win sent beyond its credit, or (without
                 // credit) the daemon is not taking this connection's input.
                 // Dropping the sender ends its writer, which closes it.
-                let overflow = c.queued.fetch_add(len, Ordering::SeqCst) + len > LIMIT;
-                // Its writer has ended (it could not reach the daemon, and
-                // has closed the connection with why): nothing is counted
-                // or closed again.
-                let ended = !overflow && c.tx.send(op).is_err();
-                if overflow || ended || kind == CLOSE {
-                    if let Some(c) = conns.remove(&id)
-                        && let Some(w) = c.window {
-                            w.close();
-                        }
-                    if overflow {
-                        send(out, CLOSE, id, &[])?;
-                    }
+                let overflow = queued.fetch_add(len, Ordering::SeqCst) + len > LIMIT;
+                let _ = !overflow && tx.send(op).is_err();
+                drop(tx);
+                if overflow && conns.close(id) {
+                    send(out, CLOSE, id, &[])?;
                 }
             }
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("bad bridge frame {kind}"))),
-        }
-    }
-    for c in conns.into_values() {
-        if let Some(w) = c.window {
-            w.close();
         }
     }
     Ok(())
@@ -197,65 +354,122 @@ enum Op {
     Data(Vec<u8>),
     /// kiri-win's client half-closed: no more input, replies may still flow.
     Eof,
-    Close,
 }
 
 /// Connects to the daemon (starting it if it is not there) and starts the
 /// thread copying its replies; then writes the connection's input to it,
 /// acknowledging it to kiri-win (with `credit`) as it goes. Ends, closing
-/// the connection, when asked to or when its queue's sender is dropped.
-/// Once the daemon's side has gone, input is still taken and acknowledged,
-/// unwritten, so kiri-win's sender never waits on credit that cannot come.
-/// A daemon it cannot reach closes the connection with why.
-fn writer(id: u32, starter: &Arc<Starter>, rx: &Receiver<Op>, queued: &AtomicUsize, out: &Out, credit: bool, window: Option<Arc<Window>>) {
-    let reached = starter.connect().and_then(|s| {
-        let reader = s.try_clone().map_err(|e| e.to_string())?;
-        let (o, st) = (out.clone(), starter.clone());
-        std::thread::Builder::new().name("kiri-bridge".into()).spawn(move || replies(id, reader, &o, window.as_deref(), &st)).map_err(|e| e.to_string())?;
-        Ok(s)
-    });
-    let mut s = match reached {
+/// the connection, when both half-closes complete or when `conns` drops its
+/// sender. Once the daemon's side has gone, input is still taken and
+/// acknowledged, unwritten, so kiri-win's sender never waits on credit that
+/// cannot come. A daemon it cannot reach closes the connection with why.
+#[allow(clippy::too_many_arguments)]
+fn writer(
+    id: u32,
+    starter: &Arc<Starter>,
+    conns: &Arc<Conns>,
+    rx: Receiver<Op>,
+    queued: &AtomicUsize,
+    out: &Out,
+    credit: bool,
+    window: Option<Arc<Window>>,
+) {
+    let s = match starter.connect() {
         Ok(s) => s,
         Err(why) => {
+            conns.close(id);
             // Within one frame; kiri-win reads it lossily.
             let why = why.as_bytes();
             let _ = send(out, CLOSE, id, &why[..why.len().min(4096)]);
             return;
         }
     };
+    let (ctrl, reader) = match s.try_clone().and_then(|c| Ok((c, s.try_clone()?))) {
+        Ok(pair) => pair,
+        Err(e) => {
+            let _ = s.shutdown(Shutdown::Both);
+            conns.close(id);
+            let why = format!("the bridge could not duplicate its socket ({e})");
+            let why = why.as_bytes();
+            let _ = send(out, CLOSE, id, &why[..why.len().min(4096)]);
+            return;
+        }
+    };
+    if !conns.attach(id, ctrl) {
+        let _ = s.shutdown(Shutdown::Both);
+        let _ = reader.shutdown(Shutdown::Both);
+        return;
+    }
+    let halves = Arc::new(AtomicU8::new(0));
+    let (o, st, c_rep, h_rep) = (out.clone(), starter.clone(), conns.clone(), halves.clone());
+    if let Err(e) = std::thread::Builder::new()
+        .name("kiri-bridge".into())
+        .spawn(move || replies(id, reader, &o, window.as_deref(), &st, &c_rep, &h_rep))
+    {
+        let _ = s.shutdown(Shutdown::Both);
+        conns.close(id);
+        let why = format!("the bridge could not start a reply thread ({e})");
+        let why = why.as_bytes();
+        let _ = send(out, CLOSE, id, &why[..why.len().min(4096)]);
+        return;
+    }
+    let mut s = Some(s);
     let acks = credit.then_some(out);
     let mut broken = false;
     let mut done = 0usize;
     for op in rx {
         match op {
             Op::Data(d) => {
-                if !broken && s.write_all(&d).is_err() {
+                if !broken
+                    && let Some(stream) = s.as_mut()
+                    && stream.write_all(&d).is_err()
+                {
                     broken = true;
-                    let _ = s.shutdown(Shutdown::Both);
+                    if let Some(dead) = s.take() {
+                        let _ = dead.shutdown(Shutdown::Both);
+                    }
+                    conns.drop_stream(id);
                 }
                 queued.fetch_sub(d.len(), Ordering::SeqCst);
                 done += d.len();
                 if let Some(out) = acks
-                    && (done >= ACK_EVERY || broken) {
-                        if send(out, ACK, id, &(done as u32).to_be_bytes()).is_err() {
-                            break;
-                        }
-                        done = 0;
+                    && (done >= ACK_EVERY || broken)
+                {
+                    if send(out, ACK, id, &(done as u32).to_be_bytes()).is_err() {
+                        break;
                     }
+                    done = 0;
+                }
             }
             Op::Eof => {
-                let _ = s.shutdown(Shutdown::Write);
+                if let Some(stream) = s.take() {
+                    let _ = stream.shutdown(Shutdown::Write);
+                }
+                if halves.fetch_add(1, Ordering::SeqCst) == 1 {
+                    conns.close(id);
+                }
+                return;
             }
-            Op::Close => break,
         }
     }
-    let _ = s.shutdown(Shutdown::Both);
+    if let Some(stream) = s.take() {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    conns.close(id);
 }
 
 /// Copies the daemon's side of one connection to stdout, ending with EOF.
 /// With a `window`, it waits for kiri-win's credit before each piece. The
 /// first bytes tell `starter` the engine answers.
-fn replies(id: u32, mut s: UnixStream, out: &Out, window: Option<&Window>, starter: &Starter) {
+fn replies(
+    id: u32,
+    mut s: UnixStream,
+    out: &Out,
+    window: Option<&Window>,
+    starter: &Starter,
+    conns: &Conns,
+    halves: &AtomicU8,
+) {
     let mut buf = vec![0u8; 64 * 1024];
     let mut first = true;
     let end = loop {
@@ -267,16 +481,35 @@ fn replies(id: u32, mut s: UnixStream, out: &Out, window: Option<&Window>, start
                 }
                 // kiri-win closed the connection while this waited.
                 if window.is_some_and(|w| !w.take(n)) {
+                    drop(s);
+                    conns.close(id);
                     return;
                 }
                 if send(out, DATA, id, &buf[..n]).is_err() {
+                    drop(s);
+                    conns.close(id);
                     return;
                 }
             }
             Err(_) => break CLOSE,
         }
     };
-    let _ = send(out, end, id, &[]);
+    // Drop our socket duplicate before publishing the closing frame so a test
+    // or caller inspecting open descriptors right after `EOF`/`CLOSE` sees it
+    // already released.
+    drop(s);
+    if end == CLOSE {
+        conns.close(id);
+        let _ = send(out, CLOSE, id, &[]);
+        return;
+    }
+    let both_done = halves.fetch_add(1, Ordering::SeqCst) == 1;
+    if both_done {
+        conns.close(id);
+    }
+    if send(out, EOF, id, &[]).is_err() && !both_done {
+        conns.close(id);
+    }
 }
 
 /// Starts the engine when its socket is not there or refuses (the daemon
@@ -303,6 +536,8 @@ struct Starter {
     tell: Option<Box<dyn Fn(&str) + Send + Sync>>,
     /// The most one start takes (START_LIMIT).
     limit: Duration,
+    /// The most a socket refusing connections is retried after a start (REFUSED_LIMIT).
+    refused_limit: Duration,
     state: Mutex<StartState>,
     cv: Condvar,
 }
@@ -324,7 +559,16 @@ struct StartState {
 
 impl Starter {
     fn new(socket: PathBuf, start: Box<dyn Fn(Instant) -> Result<(), String> + Send + Sync>, log: PathBuf) -> Starter {
-        Starter { socket, start, log, tell: None, limit: START_LIMIT, state: Mutex::new(StartState { backoff: RETRY_AFTER, ..StartState::default() }), cv: Condvar::new() }
+        Starter {
+            socket,
+            start,
+            log,
+            tell: None,
+            limit: START_LIMIT,
+            refused_limit: REFUSED_LIMIT,
+            state: Mutex::new(StartState { backoff: RETRY_AFTER, ..StartState::default() }),
+            cv: Condvar::new(),
+        }
     }
 
     /// A connection to the daemon, or why there is none.
@@ -340,13 +584,15 @@ impl Starter {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st = self.cv.wait_while(st, |s| s.running).unwrap_or_else(|e| e.into_inner());
         // A start ended since the try above (this one waited for it, or it
-        // ended just after): its outcome is this connection's too.
+        // ended just after): try the socket first in case a daemon came up
+        // externally while a failed start ran, else use its outcome.
         if st.ended != ended {
-            if let Some((_, why)) = st.failed.as_ref().filter(|_| !st.connected) {
-                return Err(why.clone());
-            }
+            let why = st.failed.as_ref().filter(|_| !st.connected).map(|(_, w)| w.clone());
             drop(st);
-            return UnixStream::connect(&self.socket).map_err(|e| format!("it started, then did not answer ({e})"));
+            return match UnixStream::connect(&self.socket) {
+                Ok(s) => Ok(s),
+                Err(e) => Err(why.unwrap_or_else(|| format!("it started, then did not answer ({e})"))),
+            };
         }
         if let Some((at, why)) = &st.failed
             && at.elapsed() < st.backoff
@@ -388,6 +634,7 @@ impl Starter {
         if let Err(why) = (self.start)(until) {
             return failed(why);
         }
+        let mut refused_since: Option<Instant> = None;
         loop {
             match UnixStream::connect(&self.socket) {
                 Ok(s) => {
@@ -397,7 +644,17 @@ impl Starter {
                     return Ok(s);
                 }
                 Err(e) if Instant::now() >= until => return failed(format!("it did not answer within {} s ({e}); see {LOG}", self.limit.as_secs())),
-                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                    let since = *refused_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= self.refused_limit {
+                        return failed(format!("its socket refused connections ({e}); see {LOG}"));
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => {
+                    refused_since = None;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
         }
     }
@@ -812,6 +1069,105 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A daemon that creates its socket and then exits leaves a socket that
+    /// refuses connections: the bridge fails quickly instead of waiting out
+    /// the full start limit, and back-off still applies.
+    #[test]
+    fn a_refusing_socket_does_not_wait_the_full_start_limit() {
+        let dir = temp("refused");
+        let sock = dir.join("d.sock");
+        let starts = Arc::new(AtomicUsize::new(0));
+        let (s, n) = (sock.clone(), starts.clone());
+        let mut starter = Starter::new(
+            sock,
+            Box::new(move |_| {
+                n.fetch_add(1, Ordering::SeqCst);
+                let _ = std::fs::remove_file(&s);
+                // Bound, then dropped: the socket file stays and refuses connections.
+                drop(UnixListener::bind(&s).unwrap());
+                Ok(())
+            }),
+            dir.join("log"),
+        );
+        starter.limit = Duration::from_secs(10);
+        let began = Instant::now();
+        let why = starter.connect().unwrap_err();
+        assert!(began.elapsed() < Duration::from_secs(3), "waited {:?} ({why})", began.elapsed());
+        assert!(why.contains("refused") && why.contains(LOG), "{why}");
+        // Back-off still applies: the next connect gets the reason without another start.
+        assert_eq!(starter.connect().unwrap_err(), why);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stale socket that briefly refuses connections while the new daemon
+    /// replaces it (for example under systemd) still connects within REFUSED_LIMIT.
+    #[test]
+    fn a_transiently_refusing_socket_still_connects() {
+        let dir = temp("transient-refused");
+        let sock = dir.join("d.sock");
+        // Stale socket present before and right after start returns.
+        drop(UnixListener::bind(&sock).unwrap());
+        let s = sock.clone();
+        let starter = Starter::new(
+            sock,
+            Box::new(move |_| {
+                let s = s.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    let _ = std::fs::remove_file(&s);
+                    echo_daemon(&s);
+                });
+                Ok(())
+            }),
+            dir.join("log"),
+        );
+        let mut conn = starter.connect().expect("daemon replaced stale socket within REFUSED_LIMIT");
+        conn.write_all(b"hi").unwrap();
+        conn.shutdown(Shutdown::Write).unwrap();
+        let mut reply = Vec::new();
+        conn.read_to_end(&mut reply).unwrap();
+        assert_eq!(reply, b"hi");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A connection waiting behind a start that fails still connects if the
+    /// daemon came up externally meanwhile, instead of returning the stale error.
+    #[test]
+    fn a_waiter_connects_if_the_daemon_comes_up_while_a_start_fails() {
+        let dir = temp("waiter-recovers");
+        let sock = dir.join("d.sock");
+        let (started_tx, started_rx) = channel();
+        let (finish_tx, finish_rx) = channel();
+        let finish_rx = Mutex::new(finish_rx);
+        let starter = Arc::new(Starter::new(
+            sock.clone(),
+            Box::new(move |_| {
+                let _ = started_tx.send(());
+                let _ = finish_rx.lock().unwrap().recv();
+                Err("kiri-start failed".to_owned())
+            }),
+            dir.join("log"),
+        ));
+        let s1 = starter.clone();
+        let first = std::thread::spawn(move || s1.connect());
+        started_rx.recv().unwrap();
+        let s2 = starter.clone();
+        let second = std::thread::spawn(move || s2.connect());
+        std::thread::sleep(Duration::from_millis(100));
+        // The daemon comes up externally while the first start is failing.
+        echo_daemon(&sock);
+        let _ = finish_tx.send(());
+        assert_eq!(first.join().unwrap().unwrap_err(), "kiri-start failed");
+        let mut conn = second.join().unwrap().expect("waiter should connect once daemon is up");
+        conn.write_all(b"ok").unwrap();
+        conn.shutdown(Shutdown::Write).unwrap();
+        let mut reply = Vec::new();
+        conn.read_to_end(&mut reply).unwrap();
+        assert_eq!(reply, b"ok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Failed starts in a row wait longer each time, 5 s doubling to 5 min,
     /// and one that works resets that. At the longest, the same failure is
     /// not logged again; a new reason is.
@@ -1105,5 +1461,258 @@ mod tests {
             }
         }
         assert_eq!(reply, b"ping");
+    }
+
+    fn count_open_fds() -> usize {
+        #[cfg(target_os = "linux")]
+        if let Ok(entries) = std::fs::read_dir("/proc/self/fd") {
+            // Subtract the directory descriptor held by `read_dir` itself.
+            return entries.count().saturating_sub(1);
+        }
+        let mut open = 0usize;
+        for fd in 0..4096 {
+            // SAFETY: `F_GETFD` is a read-only descriptor query with no side effects.
+            if unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1 {
+                open += 1;
+            }
+        }
+        open
+    }
+
+    /// Regression test for #1049: rapid half-closed requests (no `CLOSE` frame
+    /// sent after `EOF` + `EOF`), HTTP/1.1 keep-alive, HTTP 409/500 early
+    /// closes while body frames still arrive, `101 UPGRADED` streams, mid-stream
+    /// `CLOSE` aborts, `CLOSE` while `connect()` is in flight, and unreachable
+    /// sockets must leave zero entries in `Conns` and leak zero descriptors.
+    #[test]
+    fn half_close_keepalive_errors_upgrades_and_aborts_leak_zero_fds_or_entries() {
+        crate::daemon::raise_open_files();
+        let dir = temp("no-fd-leak-1049");
+        let sock = dir.join("d.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let active_server = Arc::new(AtomicUsize::new(0));
+        let active_srv = active_server.clone();
+        std::thread::spawn(move || {
+            for incoming in listener.incoming() {
+                let Ok(mut s) = incoming else { return };
+                let active = active_srv.clone();
+                active.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    struct Guard(Arc<AtomicUsize>);
+                    impl Drop for Guard {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    }
+                    let _g = Guard(active);
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let mut head = Vec::new();
+                        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match s.read(&mut buf) {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => head.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        let text = String::from_utf8_lossy(&head);
+                        if text.starts_with("POST /exec ") {
+                            let mut rest = Vec::new();
+                            let _ = s.read_to_end(&mut rest);
+                            let _ = s.write_all(
+                                b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\nok-exec",
+                            );
+                            return;
+                        } else if text.starts_with("POST /err409 ") {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}",
+                            );
+                            let _ = s.shutdown(Shutdown::Both);
+                            return;
+                        } else if text.starts_with("GET /err500 ") {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}",
+                            );
+                            let _ = s.shutdown(Shutdown::Both);
+                            return;
+                        } else if text.starts_with("GET /stream ") {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntick\r\n",
+                            );
+                            // Block until the bridge shuts the socket down on CLOSE.
+                            while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
+                            return;
+                        } else if text.contains("Connection: close") {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nOK",
+                            );
+                            return;
+                        } else {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK",
+                            );
+                        }
+                    }
+                });
+            }
+        });
+
+        let starter = Arc::new(Starter::new(
+            sock,
+            Box::new(|_| panic!("daemon was already listening")),
+            dir.join("log"),
+        ));
+        let conns = Arc::new(Conns::default());
+        let (mut to_bridge, input) = UnixStream::pair().unwrap();
+        let (output, mut from_bridge) = UnixStream::pair().unwrap();
+        let out: Out = Arc::new(Mutex::new(output));
+        let (st_srv, conns_srv) = (starter.clone(), conns.clone());
+        let srv_thread = std::thread::spawn(move || serve_with(input, &out, &st_srv, &conns_srv));
+        assert_eq!(read_frame(&mut from_bridge).unwrap(), Some((ACK, 0, vec![1])));
+
+        let baseline_fds = count_open_fds();
+        let mut next_id = 1u32;
+
+        // 1. 120 half-closed connections (`OPEN` + `DATA` + `EOF` -> `DATA` + `EOF`,
+        //    with NO `CLOSE` frame ever sent by kiri-win): previously leaked 120 FDs
+        //    and 120 writer threads.
+        for _ in 0..120 {
+            let id = next_id;
+            next_id += 1;
+            frame(&mut to_bridge, OPEN, id, &[1]);
+            frame(&mut to_bridge, DATA, id, b"POST /exec HTTP/1.1\r\nHost: kiri\r\n\r\nin");
+            frame(&mut to_bridge, EOF, id, &[]);
+            assert!(outcomes(&mut from_bridge, 1)[&id].as_ref().unwrap().ends_with(b"ok-exec"));
+        }
+
+        // 2. 50 HTTP/1.1 keep-alive connections (two requests on one socket, then `CLOSE`).
+        for _ in 0..50 {
+            let id = next_id;
+            next_id += 1;
+            frame(&mut to_bridge, OPEN, id, &[1]);
+            for _ in 0..2 {
+                frame(&mut to_bridge, DATA, id, b"GET /_ping HTTP/1.1\r\nHost: kiri\r\n\r\n");
+                let mut got = Vec::new();
+                while !got.ends_with(b"\r\n\r\nOK") {
+                    let (kind, fid, data) = read_frame(&mut from_bridge).unwrap().unwrap();
+                    if kind == DATA && fid == id {
+                        got.extend_from_slice(&data);
+                    }
+                }
+            }
+            frame(&mut to_bridge, CLOSE, id, &[]);
+        }
+
+        // 3. 40 HTTP 409 / 500 early-close responses where trailing `DATA` + `EOF`
+        //    frames arrive after the daemon already shut down its socket, still with
+        //    no `CLOSE` frame sent by the caller.
+        for i in 0..40 {
+            let id = next_id;
+            next_id += 1;
+            frame(&mut to_bridge, OPEN, id, &[1]);
+            let req: &[u8] = if i % 2 == 0 {
+                b"POST /err409 HTTP/1.1\r\nHost: kiri\r\nContent-Length: 32\r\n\r\n"
+            } else {
+                b"GET /err500 HTTP/1.1\r\nHost: kiri\r\n\r\n"
+            };
+            frame(&mut to_bridge, DATA, id, req);
+            let _ = outcomes(&mut from_bridge, 1);
+            frame(&mut to_bridge, DATA, id, &[b'x'; 32]);
+            frame(&mut to_bridge, EOF, id, &[]);
+        }
+
+        // 4. 40 streaming connections aborted mid-flight via `CLOSE` (half with
+        //    prior client `EOF`, half without), verifying `Conns::stream` wakes
+        //    `replies` blocked in `read()` even after `writer` exited on `Op::Eof`.
+        for i in 0..40 {
+            let id = next_id;
+            next_id += 1;
+            frame(&mut to_bridge, OPEN, id, &[1]);
+            frame(&mut to_bridge, DATA, id, b"GET /stream HTTP/1.1\r\nHost: kiri\r\n\r\n");
+            if i % 2 == 0 {
+                frame(&mut to_bridge, EOF, id, &[]);
+            }
+            loop {
+                let (kind, fid, _) = read_frame(&mut from_bridge).unwrap().unwrap();
+                if kind == DATA && fid == id {
+                    break;
+                }
+            }
+            frame(&mut to_bridge, CLOSE, id, &[]);
+            // Drain any racing EOF/CLOSE emitted as `replies` woke up.
+            frame(&mut to_bridge, PING, 0, &[]);
+            while let Some((kind, _, _)) = read_frame(&mut from_bridge).unwrap() {
+                if kind == PING {
+                    break;
+                }
+            }
+        }
+
+        // Wait briefly for worker threads to finish dropping their stack handles.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while (conns.len() != 0 || active_server.load(Ordering::SeqCst) != 0)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(conns.len(), 0, "leaked entries in bridge Conns map");
+        assert_eq!(active_server.load(Ordering::SeqCst), 0, "leaked daemon-side sockets");
+
+        let mut after_fds = count_open_fds();
+        if after_fds > baseline_fds + 16 {
+            std::thread::sleep(Duration::from_millis(100));
+            after_fds = count_open_fds();
+        }
+        assert!(
+            after_fds <= baseline_fds + 16,
+            "descriptor leak across 250 cycles: baseline={baseline_fds}, after={after_fds}"
+        );
+
+        // Also verify `CLOSE` arriving while `starter.connect()` is still waiting
+        // shuts down the newly connected socket immediately without spawning `replies`.
+        let slow_dir = temp("close-during-connect");
+        let slow_sock = slow_dir.join("d.sock");
+        let (entered_tx, entered_rx) = channel();
+        let (go_tx, go_rx) = channel();
+        let go_rx = Mutex::new(go_rx);
+        let s_clone = slow_sock.clone();
+        let slow_starter = Arc::new(Starter::new(
+            slow_sock.clone(),
+            Box::new(move |_| {
+                let _ = entered_tx.send(());
+                let _ = go_rx.lock().unwrap().recv();
+                echo_daemon(&s_clone);
+                Ok(())
+            }),
+            slow_dir.join("log"),
+        ));
+        let slow_conns = Arc::new(Conns::default());
+        let (mut to_slow, slow_in) = UnixStream::pair().unwrap();
+        let (slow_out_s, mut from_slow) = UnixStream::pair().unwrap();
+        let slow_out: Out = Arc::new(Mutex::new(slow_out_s));
+        let (st2, c2) = (slow_starter.clone(), slow_conns.clone());
+        let slow_srv = std::thread::spawn(move || serve_with(slow_in, &slow_out, &st2, &c2));
+        assert_eq!(read_frame(&mut from_slow).unwrap(), Some((ACK, 0, vec![1])));
+        frame(&mut to_slow, OPEN, 99, &[1]);
+        entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        frame(&mut to_slow, CLOSE, 99, &[]);
+        frame(&mut to_slow, PING, 0, &[]);
+        while let Some((kind, _, _)) = read_frame(&mut from_slow).unwrap() {
+            if kind == PING {
+                break;
+            }
+        }
+        let _ = go_tx.send(());
+        let wait = Instant::now();
+        while slow_conns.len() != 0 && wait.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(slow_conns.len(), 0);
+        drop(to_slow);
+        slow_srv.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&slow_dir);
+
+        drop(to_bridge);
+        srv_thread.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

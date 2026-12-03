@@ -23,8 +23,11 @@ mod macsetup;
 use mac as window;
 #[cfg(target_os = "linux")]
 mod gtk;
-#[cfg(target_os = "macos")]
-use crate::{import, setup, update};
+#[cfg(any(target_os = "linux", test))]
+mod sni;
+#[cfg(any(target_os = "linux", test))]
+mod sni;
+
 #[cfg(target_os = "linux")]
 use gtk as window;
 pub use window::run;
@@ -33,6 +36,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux::{import, setup, update};
 
+mod announce;
 mod assemble;
 mod lang;
 mod brands;
@@ -94,6 +98,8 @@ enum Cmd {
     About,
     /// Settings → Domains: turn `*.kiri.local` on or off (asks for the password).
     Domains(bool),
+    /// Settings → Network: link `/var/run/docker.sock` to Kiri when free (macOS).
+    TakeSocket,
     /// New published ports for a container: `[{container_port, host_port, proto, host_ip}]`.
     Ports {
         id: String,
@@ -120,6 +126,7 @@ impl Cmd {
             Cmd::Ports { id, .. } => ("ports", id.chars().take(12).collect()),
             Cmd::Env { id, .. } => ("env", id.chars().take(12).collect()),
             Cmd::Domains(on) => ("domains", on.to_string()),
+            Cmd::TakeSocket => ("takesocket", String::new()),
             Cmd::Quit | Cmd::Refresh | Cmd::About | Cmd::Connect => return None,
         })
     }
@@ -218,38 +225,59 @@ fn menu_state() -> std::sync::MutexGuard<'static, MenuState> {
 }
 
 /// A container's local address, as the page builds it: its chosen
-/// `dev.kiri.domain`, else Compose's service.project, else its name.
-fn local_url(c: &serde_json::Value) -> Option<String> {
+/// `dev.kiri.domain`, else Compose's service.project, else its name. None
+/// unless that is a plain host name (weburl::plain_name): a label is
+/// anyone's text, and the address is opened from the menu. When HTTPS is on,
+/// names `tls::ours` refuses fall back to HTTP if the HTTP router serves,
+/// else None.
+fn local_url(c: &serde_json::Value, rports: Option<&serde_json::Value>) -> Option<String> {
+    let suffix = if crate::daemon::dns::installed() { "kiri.local" } else { "kiri.localhost" };
+    local_url_with(c, suffix, crate::daemon::tls::trusted(), rports)
+}
+
+fn local_url_with(c: &serde_json::Value, suffix: &str, https: bool, rports: Option<&serde_json::Value>) -> Option<String> {
     if c["Ports"].as_array().is_none_or(|p| p.is_empty()) {
         return None;
     }
+    let fqdn = format!("{}.{suffix}", local_name(c)?);
+    let scheme = if https && crate::daemon::tls::ours(&fqdn) { "https" } else { "http" };
+    let r = rports.and_then(|v| v.get(scheme)).filter(|v| v.is_object());
+    if r.is_some_and(|r| r["running"].as_bool() == Some(false) || r["serving"].as_bool() == Some(false)) {
+        return None;
+    }
+    let port = r
+        .and_then(|r| {
+            let p = r["port"].as_u64()?;
+            (p > 0 && r["default"].as_u64() != Some(p)).then(|| format!(":{p}"))
+        })
+        .unwrap_or_default();
+    Some(format!("{scheme}://{fqdn}{port}"))
+}
+
+/// The name part of [`local_url`], lower-cased, or None when it is not a
+/// plain host name. A `dev.kiri.domain` that is not one gives no address
+/// rather than falling back to another name.
+fn local_name(c: &serde_json::Value) -> Option<String> {
     let label = |k: &str| c["Labels"][k].as_str().unwrap_or("");
-    let suffix = if crate::daemon::dns::installed() {
-        "kiri.local"
+    let host = if !label("dev.kiri.domain").trim().is_empty() {
+        crate::weburl::chosen_domain(label("dev.kiri.domain"))
+    } else if !label("com.docker.compose.project").is_empty() && !label("com.docker.compose.service").is_empty() {
+        format!("{}.{}", label("com.docker.compose.service"), label("com.docker.compose.project")).to_ascii_lowercase()
     } else {
-        "kiri.localhost"
+        c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_ascii_lowercase()
     };
-    let chosen = label("dev.kiri.domain")
-        .split(',')
-        .next()
-        .unwrap_or("")
-        .trim();
-    let chosen = chosen
-        .strip_suffix(".kiri.localhost")
-        .or_else(|| chosen.strip_suffix(".kiri.local"))
-        .unwrap_or(chosen);
-    let name = c["Names"][0].as_str().unwrap_or("").trim_start_matches('/');
-    let host = match (chosen, label("com.docker.compose.project")) {
-        (c, _) if !c.is_empty() => c.to_owned(),
-        (_, p) if !p.is_empty() => format!("{}.{p}", label("com.docker.compose.service")),
-        _ => name.to_owned(),
-    };
-    let scheme = if crate::daemon::tls::trusted() {
-        "https"
-    } else {
-        "http"
-    };
-    Some(format!("{scheme}://{host}.{suffix}"))
+    crate::weburl::plain_name(&host).then_some(host)
+}
+
+/// Whether the Mac or Linux window may go to `url`: only the page itself,
+/// in the one load the host just started (`host_load`), into the main
+/// frame, from memory (`about:blank`). A link, a dropped file, a form or a
+/// script sending the window elsewhere is cancelled, as Windows' page.rs
+/// may_navigate does; links open through the "open" command instead.
+#[cfg_attr(not(any(target_os = "macos", feature = "window")), allow(dead_code))]
+fn may_navigate(host_load: bool, main_frame: bool, url: &str) -> bool {
+    host_load && main_frame && url == "about:blank"
+
 }
 
 /// Delivers one JSON event to the page. Callable from any thread.
@@ -284,11 +312,19 @@ fn json_str(out: &mut String, v: &str) {
     out.push('"');
 }
 
+fn spawn_op(f: impl FnOnce() + Send + 'static) {
+    let op = diag::op();
+    std::thread::spawn(move || {
+        let _op = op.map(diag::enter_op);
+        f();
+    });
+}
+
 /// The engine thread: a client of `kiri daemon`. It answers the window's
 /// commands and sends it the daemon's lists whenever an event says they
 /// changed, so the page never polls.
 fn engine(rx: Receiver<Cmd>, tx: Sender<Cmd>) {
-    watch(tx);
+    watch(tx.clone());
     let mut connected = false;
     // A command that came while a burst of refreshes was being gathered: it's next.
     let mut next = None;
@@ -352,57 +388,44 @@ fn engine(rx: Receiver<Cmd>, tx: Sender<Cmd>) {
                 refresh(&mut connected);
             }
             Ok(Cmd::Pull(name)) => pull(name),
-            Ok(Cmd::Run(a)) => {
+            Ok(Cmd::Run(name, env)) => spawn_op(move || {
                 // The page shows Starting… until this says how it went.
-                // Name/port conflicts stay on the Run popover (`message`); other
-                // failures toast from the page when no popover is open.
-                let name = a.image.clone();
-                let result = run_image(&a);
-                let message = result.as_ref().err().map(std::string::ToString::to_string);
-                if let Some(ref e) = message {
-                    diag::warn!("action failed", action = "run", error = e);
-                }
-                emit(serde_json::json!({"type": "ran", "name": name, "error": message.is_some(), "message": message}).to_string());
-            }
+                let result = run_image(&name, &env);
+                emit(serde_json::json!({"type": "ran", "name": name, "error": result.is_err()}).to_string());
+                act("run", result);
+            }),
             Ok(Cmd::RemoveImage(name, with)) => {
-                // The stopped containers made from it go first, never forced: a
-                // running one refuses, and then the image stays too.
-                let mut blocked = None;
-                for id in &with {
-                    match client::request(
-                        "DELETE",
-                        &format!("/containers/{}", path_escape(id)),
-                        None,
-                    ) {
-                        Ok(r) if r.ok() || r.status == 404 => {}
-                        Ok(r) => blocked = Some(trf("Kept {name}: {container} couldn't be removed ({error})", &[("name", &name), ("container", &container_name(id)), ("error", &r.error())])),
-                        Err(e) => blocked = Some(trf("Kept {name}: {error}", &[("name", &name), ("error", &e)])),
-                    }
-                    if blocked.is_some() {
-                        break;
-                    }
-                }
-                match blocked {
-                    Some(why) => emit(notice("error", &why)),
-                    None => match client::request(
-                        "DELETE",
-                        &format!("/images/{}", path_escape(&name)),
-                        None,
-                    ) {
-                        Ok(r) if r.ok() => {
-                            // Only untagged when another name still points at it: nothing freed.
-                            let deleted = r
-                                .json()
-                                .as_array()
-                                .is_some_and(|a| a.iter().any(|v| v.get("Deleted").is_some()));
-                            emit(serde_json::json!({"type": "removed", "name": name, "deleted": deleted}).to_string());
+                let tx = tx.clone();
+                spawn_op(move || {
+                    // The stopped containers made from it go first, never forced: a
+                    // running one refuses, and then the image stays too.
+                    let mut blocked = None;
+                    for id in &with {
+                        match client::request("DELETE", &format!("/containers/{}", path_escape(id)), None) {
+                            Ok(r) if r.ok() || r.status == 404 => {}
+                            Ok(r) => blocked = Some(trf("Kept {name}: {container} couldn't be removed ({error})", &[("name", &name), ("container", &container_name(id)), ("error", &r.error())])),
+                            Err(e) => blocked = Some(trf("Kept {name}: {error}", &[("name", &name), ("error", &e)])),
+
                         }
-                        Ok(r) => emit(notice("error", &image_refusal(&name, &r.error()))),
-                        Err(e) => emit(notice("error", &e.to_string())),
-                    },
-                }
-                // Older daemons send no image events: refresh by hand.
-                refresh(&mut connected);
+                        if blocked.is_some() {
+                            break;
+                        }
+                    }
+                    match blocked {
+                        Some(why) => emit(notice("error", &why)),
+                        None => match client::request("DELETE", &format!("/images/{}", path_escape(&name)), None) {
+                            Ok(r) if r.ok() => {
+                                // Only untagged when another name still points at it: nothing freed.
+                                let deleted = r.json().as_array().is_some_and(|a| a.iter().any(|v| v.get("Deleted").is_some()));
+                                emit(serde_json::json!({"type": "removed", "name": name, "deleted": deleted}).to_string());
+                            }
+                            Ok(r) => emit(notice("error", &image_refusal(&name, &r.error()))),
+                            Err(e) => emit(notice("error", &e.to_string())),
+                        },
+                    }
+                    // Older daemons send no image events: refresh by hand.
+                    let _ = tx.send(Cmd::Refresh);
+                });
             }
             Ok(Cmd::Container { action, id }) => {
                 let (method, path) = match action.as_str() {
@@ -412,54 +435,72 @@ fn engine(rx: Receiver<Cmd>, tx: Sender<Cmd>) {
                     }
                     _ => continue,
                 };
-                let result = expect_done(client::request(method, &path, None));
-                // Refused to start (a port taken): the container's page says why.
-                if let (Err(e), "start") = (&result, action.as_str()) {
-                    emit(serde_json::json!({"type": "startfailed", "id": id, "error": e.to_string()}).to_string());
-                }
-                act(&action, result);
+                spawn_op(move || {
+                    let result = expect_done(&action, client::request(method, &path, None));
+                    // Refused to start (a port taken): the container's page says why.
+                    if let (Err(e), "start") = (&result, action.as_str()) {
+                        emit(serde_json::json!({"type": "startfailed", "id": id, "error": e.to_string()}).to_string());
+                    }
+                    act(&action, result);
+                });
             }
-            Ok(Cmd::RemoveVolume(name)) => act(
-                "rmvol",
-                expect_ok(client::request(
-                    "DELETE",
-                    &format!("/volumes/{}", path_escape(&name)),
-                    None,
-                )),
-            ),
-            Ok(Cmd::Ports { id, ports }) => act("ports", set_ports(&id, ports)),
-            Ok(Cmd::Env { id, env }) => act("env", set_env(&id, env)),
-            Ok(Cmd::About) => about(),
+            Ok(Cmd::RemoveVolume(name)) => spawn_op(move || act("rmvol", expect_ok(client::request("DELETE", &format!("/volumes/{}", path_escape(&name)), None)))),
+            Ok(Cmd::Ports { id, ports }) => spawn_op(move || act("ports", set_ports(&id, ports))),
+            Ok(Cmd::Env { id, env }) => spawn_op(move || act("env", set_env(&id, env))),
+            Ok(Cmd::About) => spawn_op(about),
             Ok(Cmd::Domains(on)) => {
-                let result = if on {
-                    setup::domains()
-                } else {
-                    setup::remove_domains()
-                };
-                // Cancelling macOS's password prompt is a choice, not an error.
-                match result {
-                    Err(e) if !e.to_string().contains("-128") => emit(notice("error", &trf("Could not change container names: {error}", &[("error", &e)]))),
-                    _ if crate::daemon::dns::installed() => emit(notice("ok", &tr("Containers now answer at <name>.kiri.local"))),
-                    _ if !on => emit(notice("ok", &tr("Containers answer at <name>.kiri.localhost"))),
-                    _ => {}
-                }
-                // /var/run/docker.sock was asked for with the same password.
-                if let Some(note) = setup::docker_socket_note().filter(|_| on) {
-                    emit(notice("ok", &note));
-                }
-                emit(domains_event());
-                refresh(&mut connected);
+                let tx = tx.clone();
+                spawn_op(move || {
+                    let result = if on { setup::domains() } else { setup::remove_domains() };
+                    // Cancelling macOS's password prompt is a choice, not an error.
+                    match result {
+                        Err(e) if !e.to_string().contains("-128") => emit(notice("error", &trf("Could not change container names: {error}", &[("error", &e)]))),
+                        _ if crate::daemon::dns::installed() => emit(notice("ok", &tr("Containers now answer at <name>.kiri.local"))),
+                        _ if !on => emit(notice("ok", &tr("Containers answer at <name>.kiri.localhost"))),
+                        _ => {}
+                    }
+                    // /var/run/docker.sock was asked for with the same password.
+                    if let Some(note) = setup::docker_socket_note().filter(|_| on) {
+                        emit(notice("ok", &note));
+                    }
+                    emit(domains_event());
+                    emit_docker_state();
+                    let _ = tx.send(Cmd::Refresh);
+                });
             }
-            Ok(Cmd::RemoveNetwork(id)) => act(
-                "rmnet",
-                expect_ok(client::request("DELETE", &format!("/networks/{id}"), None)),
-            ),
-            Ok(Cmd::Quit) | Err(RecvTimeoutError::Disconnected) => return,
+            Ok(Cmd::TakeSocket) => spawn_op(|| {
+                match setup::docker_socket() {
+                    Ok(()) if setup::docker_sock() == crate::dockerctx::Endpoint::Kiri => {
+                        emit(notice("ok", &tr("/var/run/docker.sock now points to Kiri")));
+                    }
+                    Ok(()) => {
+                        if let Some(note) = setup::docker_socket_note() {
+                            emit(notice("ok", &note));
+                        }
+                    }
+                    // Cancelling macOS's password prompt is a choice, not an error.
+                    Err(e) if !e.to_string().contains("-128") => emit(notice("error", &trf("Could not link /var/run/docker.sock: {error}", &[("error", &e)]))),
+                    Err(_) => {}
+
+                }
+                emit_docker_state();
+            }),
+            Ok(Cmd::RemoveNetwork(id)) => spawn_op(move || act("rmnet", expect_ok(client::request("DELETE", &format!("/networks/{id}"), None)))),
+            Ok(Cmd::Quit) | Err(RecvTimeoutError::Disconnected) => {
+                quit_with(
+                    stop_on_quit(),
+                    sharing::close_all,
+                    stop_engine,
+                    write_stopped_marker,
+                    stop_daemon_on_quit,
+                );
+                return;
+            }
             Err(RecvTimeoutError::Timeout) => {
                 vm_panel(&mut connected);
-                if connected
-                    && LISTED.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= LIST_EVERY
-                {
+                emit_docker_state_if_changed();
+                if connected && LISTED.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= LIST_EVERY {
+
                     refresh(&mut connected);
                 }
             }
@@ -467,8 +508,14 @@ fn engine(rx: Receiver<Cmd>, tx: Sender<Cmd>) {
     }
 }
 
-/// Follows the daemon's event stream on its own thread; each event asks
-/// the engine for a refresh. Reconnects when the daemon comes back.
+/// Whether an engine `/events` line can alter container, image, volume or
+/// network state shown in the window (`exec_*` lifecycle events never do).
+fn event_changes_state(ev: &serde_json::Value) -> bool {
+    !ev["Action"].as_str().is_some_and(|a| a.starts_with("exec_"))
+}
+
+/// Follows the daemon's event stream on its own thread; each state-changing
+/// event asks the engine for a refresh. Reconnects when the daemon comes back.
 fn watch(tx: Sender<Cmd>) {
     let _ = std::thread::Builder::new()
         .name("kiri-ui-events".into())
@@ -482,7 +529,11 @@ fn watch(tx: Sender<Cmd>) {
                 }
                 std::thread::sleep(Duration::from_secs(1));
             }
-        });
+            let _ = client::events(|ev| !event_changes_state(&ev) || tx.send(Cmd::Refresh).is_ok());
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    });
+
 }
 
 fn expect_ok(r: io::Result<client::Response>) -> io::Result<()> {
@@ -496,11 +547,16 @@ fn expect_ok(r: io::Result<client::Response>) -> io::Result<()> {
 
 /// A container action's answer. Docker's 304 is "already so": Stop on a
 /// stopped container, or Start on a running one, as a second click while a
-/// stop waits its turn, or `docker` getting there first. That's what was
-/// asked for; it has no body, so it showed as an empty red toast.
-fn expect_done(r: io::Result<client::Response>) -> io::Result<()> {
+/// stop waits its turn, or `docker` getting there first. Stop on a `--rm`
+/// container that already exited and removed itself answers 404, which is
+/// likewise already stopped.
+fn expect_done(action: &str, r: io::Result<client::Response>) -> io::Result<()> {
     let r = r?;
-    if r.ok() || r.status == 304 { Ok(()) } else { Err(io::Error::other(r.error())) }
+    if r.ok() || r.status == 304 || (action == "stop" && r.status == 404) {
+        Ok(())
+    } else {
+        Err(io::Error::other(r.error()))
+    }
 }
 
 /// An action's outcome: errors become a toast, and a log line saying what
@@ -584,12 +640,13 @@ fn export_image_to(name: String, dest: PathBuf, emit: fn(String)) {
 
 /// Opens a URL, file or folder the way the system would on a double-click.
 pub(crate) fn open(target: impl AsRef<std::ffi::OsStr>) {
-    let opener = if cfg!(target_os = "macos") {
-        "/usr/bin/open"
-    } else {
-        "xdg-open"
-    };
-    let _ = std::process::Command::new(opener).arg(target).spawn();
+    let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
+    let mut cmd = std::process::Command::new(opener);
+    cmd.arg(target);
+    #[cfg(target_os = "linux")]
+    crate::fontconfig::restore_user_env(&mut cmd);
+    let _ = cmd.spawn();
+
 }
 
 /// Shows a file selected in its folder: Finder on the Mac, the file manager
@@ -677,7 +734,98 @@ pub(crate) fn prefs() -> serde_json::Value {
     if p.get("theme").is_none() {
         p["theme"] = "dark".into();
     }
+    if p.get("startAtLogin").is_none() {
+        p["startAtLogin"] = setup::start_at_login().into();
+    }
+    if p.get("stopOnQuit").is_none() {
+        p["stopOnQuit"] = false.into();
+    }
     p
+}
+
+pub(crate) fn stop_on_quit() -> bool {
+    prefs()["stopOnQuit"] == true
+}
+
+/// The XDG configuration directory: `$XDG_CONFIG_HOME`, else `$HOME/.config`.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn xdg_config_dir(xdg: Option<&std::path::Path>, home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    if let Some(dir) = xdg.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(dir.to_path_buf());
+    }
+    home.filter(|p| !p.as_os_str().is_empty()).map(|h| h.join(".config"))
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) const AUTOSTART_DESKTOP: &str = "\
+[Desktop Entry]
+Type=Application
+Name=Kiri
+GenericName=Containers
+Comment=Run and share containers
+Exec=kiri ui
+Icon=kiri
+Terminal=false
+Categories=Development;
+StartupWMClass=kiri
+";
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn linux_autostart_at(config_dir: &std::path::Path) -> bool {
+    config_dir.join("autostart/kiri.desktop").is_file()
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn set_linux_autostart_at(config_dir: &std::path::Path, on: bool) -> io::Result<()> {
+    let path = config_dir.join("autostart/kiri.desktop");
+    if on {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, AUTOSTART_DESKTOP)
+    } else {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn quit_with(
+    stop_on_quit: bool,
+    close_shares: impl FnOnce(),
+    stop_containers: impl FnOnce() -> io::Result<()>,
+    mark_stopped: impl FnOnce(),
+    stop_daemon: impl FnOnce(),
+) {
+    if !stop_on_quit {
+        return;
+    }
+    close_shares();
+    let _ = stop_containers();
+    mark_stopped();
+    stop_daemon();
+}
+
+fn write_stopped_marker() {
+    if let Some(dir) = state_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("stopped"), b"");
+    }
+}
+
+fn clear_stopped_marker() {
+    if let Some(dir) = state_dir() {
+        let _ = std::fs::remove_file(dir.join("stopped"));
+    }
+}
+
+fn stop_daemon_on_quit() {
+    if let Err(e) = update::stop_engine() {
+        diag::warn!("engine did not stop on quit", error = e);
+    }
+    setup::bootout_agent();
 }
 
 /// The USB view's note under the list, in the window's language
@@ -715,33 +863,19 @@ fn trf(en: &str, vars: &[(&str, &dyn std::fmt::Display)]) -> String {
     lang::fill(tr(en), vars)
 }
 
+/// The window let go of its page (mac.rs / gtk.rs, Settings → Closing the
+/// window → Close): the terminals, the log and the live figures it followed
+/// end with it, as when the window quits. The page asks for what it needs
+/// again when it next loads.
+fn page_gone() {
+    term::handle("closeall", "", &serde_json::Value::Null, emit);
+    detail::stop_logs();
+    detail::stop_stats();
+}
+
 fn set_pref(name: &str, value: serde_json::Value) {
-    if !matches!(
-        name,
-        "font"
-            | "mono"
-            | "scale"
-            | "termH"
-            | "termFs"
-            | "termFont"
-            | "domainsAsked"
-            | "theme"
-            | "accent"
-            | "lang"
-            | "langAsked"
-            | "importSeen"
-            | "updateAuto"
-            | "updateSkip"
-            | "updateSnoozeUntil"
-            | "columnWidths"
-            | "listLayout"
-            | "crashReports"
-            | "ctxSnooze"
-            | "ctxBack"
-            | "logSize"
-            | "starAsked"
-            | "setupSkip"
-    ) {
+    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "importSeen" | "updateAuto" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "columnWidths" | "crashReports" | "ctxSnooze" | "ctxBack" | "logSize" | "starAsked" | "setupSkip" | "lang" | "langAsked" | "closeButton" | "startAtLogin" | "stopOnQuit") {
+
         return;
     }
     let Some(path) = prefs_path() else { return };
@@ -809,6 +943,79 @@ fn daemon(save: Option<serde_json::Value>) {
     }
 }
 
+/// Settings → Builds: whether `kiri build` uses Forge, Kiri's own build engine (the
+/// engine's setting, as `kiri builder use` sets it); with a value, switches
+/// it first.
+fn native_build(set: Option<bool>) {
+    if let Some(on) = set
+        && let Err(e) = expect_ok(client::request("POST", "/kiri/builder", Some(&serde_json::json!({"native": on}))))
+    {
+        emit(notice("error", &trf("Couldn't change the builder kiri build uses: {error}", &[("error", &e)])));
+    }
+    let mut v = client::get("/kiri/builder").unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}));
+    v["type"] = "nativebuild".into();
+    emit(v.to_string());
+}
+
+fn forge_check() {
+    match client::request("GET", "/kiri/builder/check", None) {
+        Ok(r) if r.ok() => {
+            let mut v = r.json();
+            let has_upd = v["update_available"].as_bool() == Some(true);
+            v["type"] = "forgecheck".into();
+            v["manual"] = true.into();
+            emit(v.to_string());
+            if has_upd {
+                native_build(None);
+            }
+        }
+        Ok(r) => emit(serde_json::json!({"type": "forgecheck", "manual": true, "error": r.error()}).to_string()),
+        Err(e) => emit(serde_json::json!({"type": "forgecheck", "manual": true, "error": e.to_string()}).to_string()),
+    }
+}
+
+/// Checks for a standalone `kiri-forge` update in the background without waking
+/// an idle VM or showing transient errors when the daemon isn't running.
+fn forge_check_bg(manual: bool) {
+    if !manual && prefs()["updateAuto"] == false {
+        return;
+    }
+    if let Ok(mut v) = client::get_background("/kiri/builder/check") {
+        let has_upd = v["update_available"].as_bool() == Some(true);
+        v["type"] = "forgecheck".into();
+        v["manual"] = manual.into();
+        emit(v.to_string());
+        if has_upd && let Ok(mut nv) = client::get_background("/kiri/builder") {
+            nv["type"] = "nativebuild".into();
+            emit(nv.to_string());
+        }
+    }
+}
+
+fn forge_update() {
+    let began = std::time::Instant::now();
+    match client::request("POST", "/kiri/builder/update", None) {
+        Ok(r) if r.ok() => {
+            let mut v = r.json();
+            let ver = v["updated_to"].as_str().or_else(|| v["forge"]["version"].as_str()).unwrap_or_default().to_owned();
+            v["type"] = "nativebuild".into();
+            emit(v.to_string());
+            emit(serde_json::json!({"type": "forgeupdated", "updated_to": ver, "ms": began.elapsed().as_millis() as u64}).to_string());
+            emit(notice("ok", &format!("Forge {ver} · {}", tr("Installed"))));
+        }
+        Ok(r) => {
+            let err = r.error();
+            emit(serde_json::json!({"type": "forgeupdated", "error": err}).to_string());
+            emit(notice("error", &trf("Couldn't download it: {error}", &[("error", &err)])));
+        }
+        Err(e) => {
+            let err = e.to_string();
+            emit(serde_json::json!({"type": "forgeupdated", "error": err}).to_string());
+            emit(notice("error", &trf("Couldn't download it: {error}", &[("error", &err)])));
+        }
+    }
+}
+
 /// Settings → Domains: reads (or moves, then reads) the routers' ports.
 fn router_ports(set: Option<serde_json::Value>) {
     if let Some(body) = set {
@@ -823,15 +1030,376 @@ fn router_ports(set: Option<serde_json::Value>) {
     emit(v.to_string());
 }
 
+/// Settings → Storage: reads current location, space, and migration state.
+fn storage_status() {
+    match client::get_background("/kiri/storage") {
+        Ok(mut v) => {
+            v["type"] = "storage".into();
+            emit(v.to_string());
+        }
+        Err(e) => emit(serde_json::json!({"type": "storage", "error": e.to_string()}).to_string()),
+    }
+}
+
+/// Volumes view: reads each volume's disk usage asynchronously without waking
+/// a sleeping VM or blocking `refresh()`. Single-flight with coalesced re-run
+/// so repeated UI messages never accumulate background threads.
+fn spawn_volume_sizes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static RERUN: AtomicBool = AtomicBool::new(false);
+
+    if BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        RERUN.store(true, Ordering::Release);
+        return;
+    }
+    std::thread::spawn(|| {
+        struct Guard<'a>(&'a AtomicBool);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard(&BUSY);
+        loop {
+            RERUN.store(false, Ordering::Release);
+            let sizes = client::get_background("/kiri/volumes/sizes")
+                .ok()
+                .and_then(|v| v.get("sizes").filter(|s| s.is_object()).cloned())
+                .unwrap_or_else(|| serde_json::json!({}));
+            emit(serde_json::json!({"type": "volumesizes", "sizes": sizes}).to_string());
+            if !RERUN.swap(false, Ordering::AcqRel) {
+                break;
+            }
+        }
+    });
+}
+
+static BUILDS: crate::builds::singleflight::SingleFlight =
+    crate::builds::singleflight::SingleFlight::new();
+
+fn emit_builds() {
+    emit(
+        match crate::builds::list() {
+            Ok(b) => serde_json::json!({"type": "builds", "builds": b}),
+            Err(e) => serde_json::json!({"type": "builds", "error": e.to_string()}),
+        }
+        .to_string(),
+    );
+}
+
+/// Builds view: reads BuildKit's build history single-flight with one
+/// coalesced re-run so slow `docker buildx` queries never pile up or drop a
+/// refresh asked for mid-flight (#1016). The page asks only while the Builds
+/// view is open and visible.
+fn spawn_builds() {
+    BUILDS.spawn(emit_builds);
+}
+
+/// Validates a proposed storage folder and emits `storagecheck` to the page.
+fn storage_check(path: Option<String>, fresh: bool, reset: bool) {
+    let mut body = serde_json::json!({"fresh": fresh});
+    if let Some(p) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body["path"] = p.into();
+    }
+    let shown_path = path.unwrap_or_default();
+    let ev = match client::request("POST", "/kiri/storage/check", Some(&body)) {
+        Ok(r) if r.ok() => {
+            let mut v = r.json();
+            v["type"] = "storagecheck".into();
+            v["reset"] = reset.into();
+            v
+        }
+        Ok(r) => serde_json::json!({"type": "storagecheck", "path": shown_path, "error": r.error(), "reset": reset}),
+        Err(e) => serde_json::json!({"type": "storagecheck", "path": shown_path, "error": e.to_string(), "reset": reset}),
+    };
+    emit(ev.to_string());
+}
+
+/// Polls `GET /kiri/storage` until a move finishes (surviving the brief
+/// socket gap while the daemon execs itself onto the new folder).
+fn watch_storage_move(tx: Sender<Cmd>) {
+    let mut disconnected = 0u32;
+    for _ in 0..7200 {
+        std::thread::sleep(Duration::from_millis(400));
+        match client::get_background("/kiri/storage") {
+            Ok(mut v) => {
+                disconnected = 0;
+                let state = v["state"].as_str().unwrap_or("").to_owned();
+                let err = v["error"].as_str().map(str::to_owned);
+                let path = v["path"].as_str().unwrap_or("").to_owned();
+                v["type"] = "storage".into();
+                emit(v.to_string());
+                if state != "moving" {
+                    if let Some(e) = err {
+                        emit(notice("error", &e));
+                    } else if state == "ok" && !path.is_empty() {
+                        emit(notice("ok", &trf("Kiri's data moved to {path}", &[("path", &path)])));
+                    }
+                    let _ = tx.send(Cmd::Refresh);
+                    return;
+                }
+            }
+            Err(_) => {
+                disconnected += 1;
+                if disconnected > 75 {
+                    storage_status();
+                    let _ = tx.send(Cmd::Refresh);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Starts moving Kiri's data to `path` (or back to default when None).
+fn storage_move(path: Option<String>, fresh: bool, tx: Sender<Cmd>) {
+    let mut body = serde_json::json!({"fresh": fresh});
+    if let Some(p) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body["path"] = p.into();
+    }
+    match client::request("POST", "/kiri/storage", Some(&body)) {
+        Ok(r) if r.ok() => {
+            let mut v = r.json();
+            v["type"] = "storage".into();
+            emit(v.to_string());
+            watch_storage_move(tx);
+        }
+        Ok(r) => {
+            emit(notice("error", &r.error()));
+            storage_status();
+        }
+        Err(e) => {
+            emit(notice("error", &e.to_string()));
+            storage_status();
+        }
+    }
+}
+
+fn storage_reset(tx: Sender<Cmd>) {
+    match client::request("POST", "/kiri/storage/reset", None) {
+        Ok(r) if r.ok() => {
+            if r.status == 204 {
+                // Unavailable mode: daemon restarts on default folder.
+                watch_storage_move(tx);
+            } else {
+                let mut v = r.json();
+                v["type"] = "storage".into();
+                emit(v.to_string());
+                watch_storage_move(tx);
+            }
+        }
+        Ok(r) => {
+            emit(notice("error", &r.error()));
+            storage_status();
+        }
+        Err(e) => {
+            emit(notice("error", &e.to_string()));
+            storage_status();
+        }
+    }
+}
+
+fn storage_retry(tx: Sender<Cmd>) {
+    match client::request("POST", "/kiri/storage/retry", None) {
+        Ok(r) if r.ok() => {
+            for _ in 0..50 {
+                std::thread::sleep(Duration::from_millis(200));
+                if let Ok(mut v) = client::get_background("/kiri/storage")
+                    && v["state"] != "unavailable"
+                {
+                    v["type"] = "storage".into();
+                    emit(v.to_string());
+                    emit(notice("ok", &tr("Storage is available again")));
+                    let _ = tx.send(Cmd::Refresh);
+                    return;
+                }
+            }
+            storage_status();
+        }
+        Ok(r) => {
+            emit(notice("error", &r.error()));
+            storage_status();
+        }
+        Err(e) => {
+            emit(notice("error", &e.to_string()));
+            storage_status();
+        }
+    }
+}
+
+fn storage_remove_old() {
+    match client::request("DELETE", "/kiri/storage/old", None) {
+        Ok(r) if r.ok() => {
+            let mut v = r.json();
+            v["type"] = "storage".into();
+            emit(v.to_string());
+            emit(notice("ok", &tr("Old data removed")));
+        }
+        Ok(r) => emit(notice("error", &r.error())),
+        Err(e) => emit(notice("error", &e.to_string())),
+    }
+}
+
+fn storage_reclaim(tx: Sender<Cmd>) {
+    match client::request("POST", "/kiri/storage/reclaim", None) {
+        Ok(r) if r.ok() => {
+            let mut v = r.json();
+            v["type"] = "storagereclaimed".into();
+            emit(v.to_string());
+            storage_status();
+            let _ = tx.send(Cmd::Refresh);
+        }
+        Ok(r) => {
+            emit(serde_json::json!({"type": "storagereclaimed", "error": r.error()}).to_string());
+            storage_status();
+        }
+        Err(e) => {
+            emit(serde_json::json!({"type": "storagereclaimed", "error": e.to_string()}).to_string());
+            storage_status();
+        }
+    }
+}
+
+fn storage_prune(tx: Sender<Cmd>) {
+    let mut freed = 0u64;
+    let mut containers = 0usize;
+    let mut images = 0usize;
+    let mut err: Option<String> = None;
+    for (endpoint, kind) in [("/containers/prune", "c"), ("/images/prune", "i"), ("/build/prune?all=1", "b")] {
+        match client::request("POST", endpoint, None) {
+            Ok(r) if r.ok() => {
+                let v = r.json();
+                freed = freed.saturating_add(v["SpaceReclaimed"].as_u64().unwrap_or(0));
+                if kind == "c" {
+                    containers = v["ContainersDeleted"].as_array().map_or(0, Vec::len);
+                } else if kind == "i" {
+                    images = v["ImagesDeleted"].as_array().map_or(0, Vec::len);
+                }
+            }
+            Ok(r) => {
+                err = Some(r.error());
+                break;
+            }
+            Err(e) => {
+                err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    let ev = match err {
+        Some(e) => serde_json::json!({"type": "storagepruned", "error": e}),
+        None => serde_json::json!({"type": "storagepruned", "freed": freed, "containers": containers, "images": images}),
+    };
+    emit(ev.to_string());
+    storage_status();
+    let _ = tx.send(Cmd::Refresh);
+}
+
+fn builder_settings(save: Option<serde_json::Value>) {
+    if let Some(body) = save {
+        match client::request("POST", "/kiri/builder", Some(&body)) {
+            Ok(r) if r.ok() => {
+                let mut v = r.json();
+                v["type"] = "buildersettings".into();
+                emit(v.to_string());
+                emit(notice("ok", &tr("Builder settings saved")));
+                return;
+            }
+            Ok(r) => emit(notice("error", &trf("Could not save builder settings: {error}", &[("error", &r.error())]))),
+            Err(e) => emit(notice("error", &trf("Could not save builder settings: {error}", &[("error", &e)]))),
+        }
+    }
+    let mut v = client::get_background("/kiri/builder").unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}));
+    v["type"] = "buildersettings".into();
+    emit(v.to_string());
+}
+
+#[cfg(target_os = "macos")]
+fn vm_net(save: Option<serde_json::Value>) {
+    let saved = save.and_then(|body| body["shared_nat"].as_bool().map(crate::vm_cli::set_shared_nat));
+    let configured = crate::daemon::engine::vm_shared_nat_config();
+    let env_override = crate::daemon::engine::shared_nat_env();
+    let effective = env_override.or(configured).unwrap_or(true);
+    let info = client::get_background("/info").ok();
+    let awake = info.as_ref().is_some_and(|i| i["KiriVmAwake"] == true);
+    let running = info.as_ref().is_some_and(|i| awake || i["KiriStopped"] != true);
+    let running_shared_nat = awake.then(|| info.as_ref().and_then(|i| i["KiriVmUplink"]["mode"].as_str()).is_none_or(|m| m != "host-egress"));
+    match saved {
+        Some(Ok(())) => emit(serde_json::json!({"type": "notice", "kind": "ok", "text": tr("Outbound VM traffic setting saved. Restart the VM to apply."), "act": if running { "restartvm" } else { "" }}).to_string()),
+        Some(Err(e)) => emit(notice("error", &trf("Could not save VM networking setting: {error}", &[("error", &e)]))),
+        None => {}
+    }
+    emit(
+        serde_json::json!({
+            "type": "vmnet",
+            "supported": true,
+            "shared_nat": effective,
+            "configured": configured,
+            "env": env_override.is_some(),
+            "awake": awake,
+            "running_shared_nat": running_shared_nat,
+        })
+        .to_string(),
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+fn vm_net(_save: Option<serde_json::Value>) {
+    emit(serde_json::json!({"type": "vmnet", "supported": false}).to_string());
+}
+
+#[cfg(target_os = "macos")]
+fn shell_path(save: Option<serde_json::Value>) {
+    if let Some(body) = save {
+        if let Some(enabled) = body["enabled"].as_bool() {
+            match crate::setup::set_shell_path(enabled) {
+                Ok(()) => emit(notice("ok", &if enabled { tr("Added Kiri command-line tools to shell profiles") } else { tr("Removed Kiri command-line tools from shell profiles") })),
+                Err(e) => emit(notice("error", &trf("Could not update shell profiles: {error}", &[("error", &e)]))),
+            }
+        }
+    }
+    emit(serde_json::json!({"type": "shellpath", "supported": true, "enabled": crate::setup::shell_path_enabled()}).to_string());
+}
+
+#[cfg(not(target_os = "macos"))]
+fn shell_path(_save: Option<serde_json::Value>) {
+    emit(serde_json::json!({"type": "shellpath", "supported": false}).to_string());
+}
+
+#[cfg(target_os = "macos")]
+fn run_uninstall() {
+    match std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .args(["setup", "--uninstall"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    }) {
+        Ok(_) => emit(notice("ok", &tr("Uninstalling Kiri…"))),
+        Err(e) => emit(notice("error", &trf("Could not uninstall Kiri: {error}", &[("error", &e)]))),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_uninstall() {
+    emit(notice("error", &tr("Uninstall Kiri using your system package manager")));
+}
+
 /// Reads (or saves, then reads) the VM's CPUs and memory for Settings.
 fn resources(save: Option<serde_json::Value>) {
     let saved = save.map(|body| client::request("POST", "/kiri/resources", Some(&body)));
     let now = client::get("/kiri/resources");
     match saved {
-        // While the VM runs, the toast offers to restart it now.
+        // While the engine is on (awake or resting), the toast offers to restart it now.
         Some(Ok(r)) if r.ok() => {
-            let awake = now.as_ref().is_ok_and(|v| v["awake"] == true);
-            emit(serde_json::json!({"type": "notice", "kind": "ok", "text": tr("Saved. The VM uses these from its next start"), "act": if awake { "restartvm" } else { "" }}).to_string());
+            let running = now.as_ref().is_ok_and(|v| v["awake"] == true || !engine_stopped());
+            #[cfg(target_os = "linux")]
+            let text = tr("Saved. The engine uses these from its next start");
+            #[cfg(not(target_os = "linux"))]
+            let text = tr("Saved. The VM uses these from its next start");
+            emit(serde_json::json!({"type": "notice", "kind": "ok", "text": text, "act": if running { "restartvm" } else { "" }}).to_string());
         }
         Some(Ok(r)) => emit(notice("error", &r.error())),
         Some(Err(e)) => emit(notice("error", &e.to_string())),
@@ -890,8 +1458,19 @@ fn setup_tools() {
 /// to by default (`DOCKER_CONTEXT`, else the CLI config's current context).
 /// Set by the card's ×-in-the-chip: stops a download in progress.
 static UPDATE_CANCEL: AtomicBool = AtomicBool::new(false);
-/// A download is running; a second Download waits for it.
+/// A download or staged-update install is running; overlapping calls skip.
 static UPDATE_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Background (`!manual`) update check single-flight guard (`ready_background` + `recheck`).
+static BG_UPDATE_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Manual (`Check for Updates…` / `Check now`) update check single-flight guard.
+static MANUAL_UPDATE_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Engine restart single-flight guard across `restart_engine_now` and `update_restart`.
+static ENGINE_RESTART_RUNNING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+pub(super) fn update_in_flight() -> bool {
+    UPDATE_RUNNING.load(Ordering::Acquire) || ENGINE_RESTART_RUNNING.load(Ordering::Acquire)
+}
 
 /// About's update row: what the last check found. `state` is uptodate,
 /// available, package (Linux: a new .deb or .rpm), test, dev or error.
@@ -909,6 +1488,10 @@ fn update_state(state: &str, latest: Option<&str>, error: Option<String>) {
 /// version again. With "Check for updates automatically" off, only a manual
 /// check asks the feed.
 fn update_check(manual: bool) {
+    let flag = if manual { &MANUAL_UPDATE_CHECK_RUNNING } else { &BG_UPDATE_CHECK_RUNNING };
+    let Some(_check_guard) = crate::update::try_enter_single_flight(flag) else {
+        return;
+    };
     // Once, when the window opens: an older `kiri` that terminals run instead
     // of this one is how an update or reinstall seems not to have happened.
     if !manual
@@ -929,12 +1512,16 @@ fn update_check(manual: bool) {
             restart_engine_now();
         }
     }
-    feed_check(manual);
+    std::thread::spawn(move || forge_check_bg(manual));
+    feed_check_inner(manual);
 }
 
 /// Restarts the engine on this build, and tells the page: the engine toast
 /// once it answers as this version, else the error and the card again.
 fn restart_engine_now() {
+    let Some(_restart_guard) = crate::update::try_enter_single_flight(&ENGINE_RESTART_RUNNING) else {
+        return;
+    };
     let began = std::time::Instant::now();
     match update::restart_engine(env!("CARGO_PKG_VERSION")) {
         Ok(v) => {
@@ -943,6 +1530,7 @@ fn restart_engine_now() {
         }
         Err(e) => {
             diag::error!("the engine did not restart", error = e);
+            emit(serde_json::json!({"type": "enginerestarted", "error": e.to_string()}).to_string());
             emit(notice("error", &trf("Could not restart the engine: {error}", &[("error", &e)])));
             if let Some(v) = client::request("GET", "/version", None).ok().filter(|r| r.ok()).and_then(|r| client::kiri_version(&r.json()).map(str::to_owned))
                 && update::newer(env!("CARGO_PKG_VERSION"), &v)
@@ -956,6 +1544,15 @@ fn restart_engine_now() {
 /// Whether the feed has a newer release, and one already staged; the
 /// window's check and the 6-hourly one (recheck.rs).
 fn feed_check(manual: bool) {
+    let flag = if manual { &MANUAL_UPDATE_CHECK_RUNNING } else { &BG_UPDATE_CHECK_RUNNING };
+    let Some(_check_guard) = crate::update::try_enter_single_flight(flag) else {
+        return;
+    };
+    feed_check_inner(manual);
+}
+
+fn feed_check_inner(manual: bool) {
+
     // Kiri Dev is rebuilt from source, never updated from the feed, unless
     // KIRI_UPDATE_URL names a test feed (to try the update card and What's new).
     if crate::flavor::dev() && std::env::var_os("KIRI_UPDATE_URL").is_none() {
@@ -982,9 +1579,14 @@ fn feed_check(manual: bool) {
         return;
     }
     recheck::checked();
-    // Linux's kiri comes from a .deb or .rpm: the feed only says whether a
-    // newer one exists, and About links to the releases page, so no card.
-    if cfg!(target_os = "linux") {
+    // Linux's kiri comes from a .deb or .rpm, and Homebrew's formula lives in
+    // Cellar: the feed only says whether a newer one exists, so no self-update
+    // card is shown.
+    #[cfg(target_os = "macos")]
+    let package_managed = update::managed_by_homebrew_formula();
+    #[cfg(not(target_os = "macos"))]
+    let package_managed = cfg!(target_os = "linux");
+    if package_managed {
         match update::latest() {
             Ok(r) => update_state(
                 "package",
@@ -993,18 +1595,21 @@ fn feed_check(manual: bool) {
             ),
             Err(e) => update_state("error", None, Some(e.to_string())),
         }
+        announce_installed(None);
         return;
     }
     match update::latest() {
         Ok(r) if update::newer(&r.version, env!("CARGO_PKG_VERSION")) => {
+            let r = with_announce(r);
             update_state("available", Some(&r.version), None);
             emit(serde_json::json!({"type": "update", "release": r, "current": env!("CARGO_PKG_VERSION"), "manual": manual}).to_string());
         }
-        Ok(_) => {
+        Ok(r) => {
             update_state("uptodate", None, None);
             if manual {
                 emit(notice("ok", &trf("Kiri {version} is the newest version", &[("version", &env!("CARGO_PKG_VERSION"))])));
             }
+            announce_installed(Some(r));
         }
         Err(e) => {
             update_state("error", None, Some(e.to_string()));
@@ -1015,29 +1620,54 @@ fn feed_check(manual: bool) {
     }
 }
 
+/// The release with its announcement's pictures fetched and checked.
+#[cfg(target_os = "macos")]
+fn with_announce(mut r: update::Release) -> update::Release {
+    announce::prepare(&mut r);
+    r
+}
+/// Linux's window offers no update, so nothing is announced before one.
+#[cfg(not(target_os = "macos"))]
+fn with_announce(r: update::Release) -> update::Release {
+    r
+}
+
+/// Once after an update: what the feed announces for the Kiri now running.
+#[cfg(target_os = "macos")]
+fn announce_installed(r: Option<update::Release>) {
+    announce::after_update(r);
+}
+/// Linux's window reads no release of its own, so the feed is asked here.
+#[cfg(not(target_os = "macos"))]
+fn announce_installed(_: Option<update::Release>) {
+    announce::after_update(None);
+}
+
 /// Download on the card: fetches, checks and stages the release in the
 /// background, reporting progress a few times a second.
 fn update_download() {
-    if UPDATE_RUNNING.swap(true, Ordering::SeqCst) {
+    let Some(run_guard) = crate::update::try_enter_single_flight(&UPDATE_RUNNING) else {
         return;
-    }
+    };
     UPDATE_CANCEL.store(false, Ordering::Relaxed);
-    let _ = std::thread::Builder::new().name("kiri-update".into()).spawn(|| {
-        let result = update::latest().and_then(|r| {
-            let mut last = std::time::Instant::now() - Duration::from_secs(1);
-            update::download(
-                &r,
-                &mut |got, total| {
-                    if last.elapsed() >= Duration::from_millis(250) {
-                        last = std::time::Instant::now();
-                        emit(serde_json::json!({"type": "updateprogress", "got": got, "total": total}).to_string());
-                    }
-                },
-                &UPDATE_CANCEL,
-            )
-            .map(|()| r.version)
-        });
-        UPDATE_RUNNING.store(false, Ordering::SeqCst);
+    let _ = std::thread::Builder::new().name("kiri-update".into()).spawn(move || {
+        let result = {
+            let _guard = run_guard;
+            update::latest().and_then(|r| {
+                let mut last = std::time::Instant::now() - Duration::from_secs(1);
+                update::download(
+                    &r,
+                    &mut |got, total| {
+                        if last.elapsed() >= Duration::from_millis(250) {
+                            last = std::time::Instant::now();
+                            emit(serde_json::json!({"type": "updateprogress", "got": got, "total": total}).to_string());
+                        }
+                    },
+                    &UPDATE_CANCEL,
+                )
+                .map(|()| r.version)
+            })
+        };
         emit(match result {
             Ok(v) => serde_json::json!({"type": "updateready", "version": v}).to_string(),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => r#"{"type":"updatecancelled"}"#.to_owned(),
@@ -1049,6 +1679,12 @@ fn update_download() {
 /// Restart now: the staged app goes in, the engine restarts on it, and the
 /// new window opens once this one has quit.
 fn update_restart() {
+    let Some(_run_guard) = crate::update::try_enter_single_flight(&UPDATE_RUNNING) else {
+        return;
+    };
+    let Some(_restart_guard) = crate::update::try_enter_single_flight(&ENGINE_RESTART_RUNNING) else {
+        return;
+    };
     match update::install_staged() {
         Ok(version) => {
             // The new window restarts it too if this doesn't work out.
@@ -1075,42 +1711,45 @@ fn reopen_after_exit() {
         .spawn();
 }
 
-fn status_event() -> String {
-    let context = std::env::var("DOCKER_CONTEXT")
-        .ok()
-        .filter(|c| !c.is_empty())
-        .or_else(|| {
-            let home = std::env::var_os("HOME")?;
-            let cfg: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(std::path::Path::new(&home).join(".docker/config.json")).ok()?,
-            )
-            .ok()?;
-            cfg["currentContext"].as_str().map(str::to_owned)
-        });
-    // Linux: docker's default endpoint is the standard socket, which leads to
-    // Kiri while no Docker engine has it (the package links it), and the
-    // package's docker goes to Kiri's socket: that is docker using Kiri, as
-    // the setup checklist says, not "Docker's default engine".
-    #[cfg(target_os = "linux")]
-    let context = if context.as_deref().is_none_or(|c| c == "default")
-        && linux::onboarding::docker_uses_kiri()
-    {
-        Some(crate::flavor::CONTEXT.get().to_owned())
-    } else {
-        context
-    };
-    // Mac: absolute Finder mount (`~/Kiri` / `~/Kiri Dev`) so Volumes can show
-    // a host path for named volumes through a running container's folder.
-    // Always the intended path (not only while mounted): the page still needs
-    // it to build Host lines the way Windows builds `\\wsl$\…`.
+fn docker_state() -> (String, String) {
     #[cfg(target_os = "macos")]
-    let files = crate::daemon::nfs::mount_point()
-        .ok()
-        .map(|p| p.display().to_string());
-    #[cfg(not(target_os = "macos"))]
-    let files: Option<String> = None;
-    let home = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
-    serde_json::json!({"type": "status", "version": env!("CARGO_PKG_VERSION"), "dev": crate::flavor::dev(), "share": true, "app": crate::flavor::APP.get(), "ours": crate::flavor::CONTEXT.get(), "context": context.unwrap_or_else(|| "default".into()), "files": files, "home": home}).to_string()
+    let cli = {
+        let endpoint = setup::docker_sock();
+        let ours = crate::daemon::socket_path().map(|p| format!("unix://{}", p.display())).unwrap_or_default();
+        let hosts: Vec<&str> = (!ours.is_empty()).then_some(ours.as_str()).into_iter().collect();
+        crate::dockerctx::current_cli(crate::flavor::CONTEXT.get(), &hosts, &endpoint)
+    };
+    #[cfg(target_os = "linux")]
+    let cli = setup::current_cli(&setup::docker_sock());
+    let status = crate::dockerctx::status_event(env!("CARGO_PKG_VERSION"), crate::flavor::dev(), crate::flavor::APP.get(), crate::flavor::CONTEXT.get(), &cli).to_string();
+    let sock = setup::docker_sock_event().to_string();
+    (status, sock)
+}
+
+static LAST_DOCKER_STATE: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
+
+fn emit_docker_state() {
+    let (status, sock) = docker_state();
+    *LAST_DOCKER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = (status.clone(), sock.clone());
+    emit(status);
+    emit(sock);
+}
+
+fn emit_docker_state_if_changed() {
+    let (status, sock) = docker_state();
+    let (send_status, send_sock) = {
+        let mut last = LAST_DOCKER_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let ss = if last.0 != status { last.0 = status.clone(); true } else { false };
+        let sd = if last.1 != sock { last.1 = sock.clone(); true } else { false };
+        (ss, sd)
+    };
+    if send_status {
+        emit(status);
+    }
+    if send_sock {
+        emit(sock);
+    }
+
 }
 
 /// Which names containers answer at now.
@@ -1135,6 +1774,7 @@ fn about() {
             "memory": info["MemTotal"],
             "awake": info["KiriVmAwake"],
             "os": info["OperatingSystem"],
+            "can_uninstall": cfg!(target_os = "macos"),
         })
         .to_string(),
     );
@@ -1562,11 +2202,16 @@ fn free_on_mac(port: u16, proto: &str) -> bool {
 #[cfg_attr(target_os = "linux", allow(unreachable_code))]
 fn ensure_daemon() -> io::Result<()> {
     if client::alive() {
+        if stop_on_quit() && engine_stopped() {
+            clear_stopped_marker();
+            expect_ok(client::request("POST", "/kiri/wake", None))?;
+        }
         return Ok(());
     }
     // Linux: the engine is a system service, started by systemd, not by the window.
     #[cfg(target_os = "linux")]
     return Err(linux::engine_down());
+    clear_stopped_marker();
     update::start_engine()
 }
 
@@ -1604,6 +2249,7 @@ fn refresh(connected: &mut bool) {
     })();
     match lists {
         Ok(v) => {
+            let rports = client::get_background("/kiri/domains").ok();
             menu_state().running = v["containers"]
                 .as_array()
                 .into_iter()
@@ -1612,12 +2258,9 @@ fn refresh(connected: &mut bool) {
                 .map(|c| {
                     (
                         c["Id"].as_str().unwrap_or("").to_owned(),
-                        c["Names"][0]
-                            .as_str()
-                            .unwrap_or("")
-                            .trim_start_matches('/')
-                            .to_owned(),
-                        local_url(c),
+                        c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_owned(),
+                        local_url(c, rports.as_ref()),
+
                     )
                 })
                 .collect();
@@ -1651,6 +2294,8 @@ fn engine_stopped() -> bool {
     client::alive() && client::get_background("/info").is_ok_and(|i| i["KiriStopped"] == true)
 }
 
+static STORAGE_RO_SHOWN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// The sidebar's VM panel: awake, asleep (wakes on the next request) or
 /// stopped (off until Start), and memory.
 fn vm_panel(connected: &mut bool) {
@@ -1667,39 +2312,43 @@ fn vm_panel(connected: &mut bool) {
                 "Asleep"
             };
             let mib = |k: &str| info[k].as_u64().unwrap_or(0) >> 20;
-            emit(
-                serde_json::json!({
-                    "type": "vm",
-                    "awake": awake,
-                    "target_mib": mib("KiriMemoryTarget"),
-                    "used_mib": mib("KiriMemoryUsed"),
-                    "ceiling_mib": mib("KiriMemoryCeiling"),
-                    "stall_pct": info["KiriMemoryStall"],
-                    "oom_kills": info["KiriOomKills"],
-                    "running": info["ContainersRunning"],
-                    "cpus": info["NCPU"],
-                    "cpu_pct": info["KiriCpuPercent"],
-                    "daemon_kib": info["KiriAgentMemory"].as_u64().unwrap_or(0) >> 10,
-                    "ip": info["KiriVmIp"].as_str().unwrap_or(""),
-                })
-                .to_string(),
-            );
-            emit(state(
-                if awake {
-                    "running"
-                } else if stopped {
-                    "stopped"
-                } else {
-                    "asleep"
-                },
-                None,
-            ));
+            emit(serde_json::json!({
+                "type": "vm",
+                "awake": awake,
+                "target_mib": mib("KiriMemoryTarget"),
+                "used_mib": mib("KiriMemoryUsed"),
+                "ceiling_mib": mib("KiriMemoryCeiling"),
+                "stall_pct": info["KiriMemoryStall"],
+                "oom_kills": info["KiriOomKills"],
+                "running": info["ContainersRunning"],
+                "cpus": info["NCPU"],
+                "cpu_pct": info["KiriCpuPercent"],
+                "daemon_kib": info["KiriAgentMemory"].as_u64().unwrap_or(0) >> 10,
+            }).to_string());
+            emit(state(if awake { "running" } else if stopped { "stopped" } else { "asleep" }, None));
+            let ro = info["KiriStorageReadOnly"].as_str().map(str::to_owned);
+            let mut shown = STORAGE_RO_SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+            if ro.as_deref() != shown.as_deref() {
+                if let Some(ref msg) = ro {
+                    emit(notice("error", msg));
+                }
+                *shown = ro;
+            }
+
         }
         Err(_) => {
             if *connected {
                 *connected = false;
+                *STORAGE_RO_SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             emit(state("stopped", None));
+            if client::alive()
+                && let Ok(mut v) = client::get_background("/kiri/storage")
+                && v["state"] == "unavailable"
+            {
+                v["type"] = "storage".into();
+                emit(v.to_string());
+            }
         }
     }
 }
@@ -1996,6 +2645,104 @@ fn fonts_event() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    /// Only the page's own load: never a second load, a frame, or another address.
+    #[test]
+    fn the_window_goes_nowhere_but_its_page() {
+        use super::may_navigate;
+        assert!(may_navigate(true, true, "about:blank"), "the host's load of the page");
+        assert!(!may_navigate(false, true, "about:blank"), "a load the page started itself");
+        assert!(!may_navigate(true, false, "about:blank"), "a frame");
+        for url in ["https://outside.example/", "http://localhost:8080/", "file:///etc/passwd", "data:text/html,x", "javascript:alert(1)", "about:blank#x", ""] {
+            assert!(!may_navigate(true, true, url), "{url}");
+            assert!(!may_navigate(false, true, url), "{url}");
+        }
+    }
+
+    /// The menu's local address, as the page's localUrl(): a label that is
+    /// not a plain host name gives no address at all.
+    #[test]
+    fn a_hostile_domain_label_gives_no_address() {
+        use super::local_name;
+        let c = |labels: serde_json::Value, name: &str| serde_json::json!({"Names": [format!("/{name}")], "Labels": labels, "Ports": [{"PrivatePort": 80}]});
+        assert_eq!(local_name(&c(serde_json::json!({"dev.kiri.domain": "api.myapp"}), "x")).as_deref(), Some("api.myapp"));
+        assert_eq!(local_name(&c(serde_json::json!({"dev.kiri.domain": "Api.MyApp.kiri.local, b"}), "x")).as_deref(), Some("api.myapp"));
+        assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": "web"}), "x")).as_deref(), Some("web.shop"));
+        assert_eq!(local_name(&c(serde_json::json!({}), "My_App")).as_deref(), Some("my_app"));
+        assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop"}), "My_App")).as_deref(), Some("my_app"));
+        assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": ""}), "My_App")).as_deref(), Some("my_app"));
+        assert_eq!(local_name(&c(serde_json::json!({"dev.kiri.domain": "chosen", "com.docker.compose.project": "shop", "com.docker.compose.service": "web"}), "x")).as_deref(), Some("chosen"));
+        assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop"}), "bad name")), None);
+        for hostile in ["outside.example/#", "x@outside.example", "outside.example?", "\"><img src=x onerror=alert(1)>", "a b"] {
+            assert_eq!(local_name(&c(serde_json::json!({"dev.kiri.domain": hostile}), "web")), None, "{hostile:?}");
+        }
+        assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": "x/#"}), "x")), None);
+    }
+
+    /// The menu's full local URL path: mirrors `localUrl()` for project-only /
+    /// empty-service fallback, HTTPS vs HTTP fallback when `tls::ours` refuses
+    /// a host (`_`, label-edge `-`, or >253-byte FQDN), and router serving state.
+    #[test]
+    fn menu_local_url_matches_tls_and_router_rules() {
+        use super::local_url_with;
+        let c = |labels: serde_json::Value, name: &str| serde_json::json!({"Names": [format!("/{name}")], "Labels": labels, "Ports": [{"PrivatePort": 80}]});
+        let rp = |http_port: u16, http_run: bool, http_srv: bool, https_port: u16, https_run: bool, https_srv: bool| {
+            serde_json::json!({
+                "http": {"port": http_port, "default": 80, "running": http_run, "serving": http_srv},
+                "https": {"port": https_port, "default": 443, "running": https_run, "serving": https_srv},
+            })
+        };
+        let both = rp(80, true, true, 443, true, true);
+        let supa = c(serde_json::json!({"com.docker.compose.project": "my-project"}), "supabase_kong_my-project");
+        let empty_svc = c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": ""}), "My_App");
+        let dot = c(serde_json::json!({"com.docker.compose.project": "my-project"}), "Lo.Dot");
+        let compose = c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": "web"}), "x");
+        let lead_dash = c(serde_json::json!({}), "a.-b");
+        let trail_dash = c(serde_json::json!({}), "a-.b");
+        let no_ports = serde_json::json!({"Names": ["/web"], "Labels": {}, "Ports": []});
+
+        assert_eq!(local_url_with(&no_ports, "kiri.local", true, Some(&both)), None);
+
+        // HTTPS off: HTTP for all plain names.
+        assert_eq!(local_url_with(&supa, "kiri.localhost", false, Some(&both)).as_deref(), Some("http://supabase_kong_my-project.kiri.localhost"));
+        assert_eq!(local_url_with(&empty_svc, "kiri.localhost", false, Some(&both)).as_deref(), Some("http://my_app.kiri.localhost"));
+        assert_eq!(local_url_with(&dot, "kiri.localhost", false, Some(&both)).as_deref(), Some("http://lo.dot.kiri.localhost"));
+
+        // HTTPS on: TLS-refused names fall back to HTTP; dotted TLS-valid names use HTTPS.
+        assert_eq!(local_url_with(&supa, "kiri.local", true, Some(&both)).as_deref(), Some("http://supabase_kong_my-project.kiri.local"));
+        assert_eq!(local_url_with(&empty_svc, "kiri.local", true, Some(&both)).as_deref(), Some("http://my_app.kiri.local"));
+        assert_eq!(local_url_with(&lead_dash, "kiri.local", true, Some(&both)).as_deref(), Some("http://a.-b.kiri.local"));
+        assert_eq!(local_url_with(&trail_dash, "kiri.local", true, Some(&both)).as_deref(), Some("http://a-.b.kiri.local"));
+        assert_eq!(local_url_with(&dot, "kiri.local", true, Some(&both)).as_deref(), Some("https://lo.dot.kiri.local"));
+        assert_eq!(local_url_with(&compose, "kiri.local", true, Some(&both)).as_deref(), Some("https://web.shop.kiri.local"));
+        assert_eq!(local_url_with(&supa, "kiri.local", true, None).as_deref(), Some("http://supabase_kong_my-project.kiri.local"));
+
+        // Non-default router ports follow the selected scheme.
+        let custom = rp(8080, true, true, 8443, true, true);
+        assert_eq!(local_url_with(&supa, "kiri.local", true, Some(&custom)).as_deref(), Some("http://supabase_kong_my-project.kiri.local:8080"));
+        assert_eq!(local_url_with(&dot, "kiri.local", true, Some(&custom)).as_deref(), Some("https://lo.dot.kiri.local:8443"));
+
+        // HTTP router off or paused: TLS-refused names get no address, TLS-valid names keep HTTPS.
+        for http_down in [rp(80, false, false, 443, true, true), rp(80, true, false, 443, true, true)] {
+            assert_eq!(local_url_with(&supa, "kiri.local", true, Some(&http_down)), None);
+            assert_eq!(local_url_with(&lead_dash, "kiri.local", true, Some(&http_down)), None);
+            assert_eq!(local_url_with(&dot, "kiri.local", true, Some(&http_down)).as_deref(), Some("https://lo.dot.kiri.local"));
+        }
+
+        // HTTPS router paused while HTTP serves: HTTPS names get None, HTTP-fallback names still work.
+        let https_paused = rp(80, true, true, 443, true, false);
+        assert_eq!(local_url_with(&dot, "kiri.local", true, Some(&https_paused)), None);
+        assert_eq!(local_url_with(&supa, "kiri.local", true, Some(&https_paused)).as_deref(), Some("http://supabase_kong_my-project.kiri.local"));
+
+        // Name valid as plain_name (<=253) whose full FQDN exceeds 253 bytes (refused by tls::ours).
+        let long_host = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(53));
+        let long_c = c(serde_json::json!({}), &long_host);
+        assert_eq!(
+            local_url_with(&long_c, "kiri.localhost", true, Some(&both)).as_deref(),
+            Some(format!("http://{long_host}.kiri.localhost").as_str()),
+        );
+        assert_eq!(local_url_with(&long_c, "kiri.localhost", true, Some(&rp(80, true, false, 443, true, true))), None);
+    }
+
     /// Stop on a stopped container, or Start on a running one (a second
     /// click while a stop is queued, or `docker` getting there first): the
     /// engine answers 304 with no body. That's done, not an empty red toast.
@@ -2003,11 +2750,28 @@ mod tests {
     fn a_container_already_so_is_done_not_an_empty_error() {
         use super::{client::Response, expect_done};
         let answer = |status: u16, body: &str| Ok(Response { status, body: body.as_bytes().to_vec() });
-        assert!(expect_done(answer(304, "")).is_ok(), "already stopped, or already running");
-        assert!(expect_done(answer(204, "")).is_ok());
-        let refused = expect_done(answer(409, r#"{"message":"cannot start a paused container, try unpause instead"}"#));
+        assert!(expect_done("stop", answer(304, "")).is_ok(), "already stopped, or already running");
+        assert!(expect_done("start", answer(304, "")).is_ok());
+        assert!(expect_done("start", answer(204, "")).is_ok());
+        let refused = expect_done("start", answer(409, r#"{"message":"cannot start a paused container, try unpause instead"}"#));
         assert_eq!(refused.unwrap_err().to_string(), "cannot start a paused container, try unpause instead");
-        assert!(expect_done(Err(std::io::Error::other("no engine"))).is_err());
+        assert!(expect_done("stop", Err(std::io::Error::other("no engine"))).is_err());
+    }
+
+    #[test]
+    fn stop_treats_404_as_done_while_other_actions_keep_404_error() {
+        use super::{client::Response, expect_done};
+        let not_found = || Ok(Response { status: 404, body: br#"{"message":"No such container: gone"}"#.to_vec() });
+        assert!(expect_done("stop", not_found()).is_ok(), "stopping an auto-removed --rm container is done");
+        assert!(expect_done("stop", Ok(Response { status: 304, body: Vec::new() })).is_ok());
+        assert_eq!(
+            expect_done("stop", Ok(Response { status: 500, body: Vec::new() })).unwrap_err().to_string(),
+            "HTTP 500"
+        );
+        for action in ["start", "restart", "pause", "unpause"] {
+            let err = expect_done(action, not_found()).unwrap_err();
+            assert_eq!(err.to_string(), "No such container: gone", "{action} must fail on 404");
+        }
     }
 
     #[test]
@@ -2137,6 +2901,22 @@ mod tests {
         // Check for updates automatically stays off across launches.
         super::set_pref("updateAuto", false.into());
         assert_eq!(super::prefs()["updateAuto"], false);
+        super::set_pref("forgeSkip", "0.1.1".into());
+        super::set_pref("forgeSnoozeUntil", 1700000000000u64.into());
+        assert_eq!(super::prefs()["forgeSkip"], "0.1.1");
+        assert_eq!(super::prefs()["forgeSnoozeUntil"], 1700000000000u64);
+        // Start at sign-in and Stop engine on quit persist in ui.json.
+        assert_eq!(super::prefs()["stopOnQuit"], false);
+        super::set_pref("stopOnQuit", true.into());
+        assert_eq!(super::prefs()["stopOnQuit"], true);
+        assert!(super::stop_on_quit());
+        super::set_pref("stopOnQuit", false.into());
+        assert_eq!(super::prefs()["stopOnQuit"], false);
+        assert!(!super::stop_on_quit());
+        super::set_pref("startAtLogin", false.into());
+        assert_eq!(super::prefs()["startAtLogin"], false);
+        super::set_pref("startAtLogin", true.into());
+        assert_eq!(super::prefs()["startAtLogin"], true);
         // Crash reports remember when they were turned on, and only the
         // setting itself can say so.
         super::set_pref("crashReportsSince", 1.into());
@@ -2158,6 +2938,79 @@ mod tests {
         super::set_pref("crashReports", false.into());
         assert_eq!(super::prefs().get("crashReportsSince"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_on_quit_handler_runs_steps_in_order_only_when_enabled() {
+        let steps = std::cell::RefCell::new(Vec::new());
+        super::quit_with(
+            false,
+            || steps.borrow_mut().push("shares"),
+            || {
+                steps.borrow_mut().push("stop_containers");
+                Ok(())
+            },
+            || steps.borrow_mut().push("mark_stopped"),
+            || steps.borrow_mut().push("stop_daemon"),
+        );
+        assert!(steps.borrow().is_empty(), "off by default: quit leaves the engine running");
+
+        super::quit_with(
+            true,
+            || steps.borrow_mut().push("shares"),
+            || {
+                steps.borrow_mut().push("stop_containers");
+                Ok(())
+            },
+            || steps.borrow_mut().push("mark_stopped"),
+            || steps.borrow_mut().push("stop_daemon"),
+        );
+        assert_eq!(*steps.borrow(), ["shares", "stop_containers", "mark_stopped", "stop_daemon"]);
+    }
+
+    #[test]
+    fn linux_xdg_autostart_creates_and_removes_desktop_file() {
+        let dir = std::env::temp_dir().join(format!("kiri-xdg-autostart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let xdg = dir.join("xdg");
+        let home = dir.join("home");
+        assert_eq!(super::xdg_config_dir(Some(&xdg), Some(&home)), Some(xdg.clone()));
+        assert_eq!(super::xdg_config_dir(None, Some(&home)), Some(home.join(".config")));
+        assert_eq!(super::xdg_config_dir(Some(std::path::Path::new("")), Some(&home)), Some(home.join(".config")));
+
+        assert!(!super::linux_autostart_at(&xdg));
+        super::set_linux_autostart_at(&xdg, true).unwrap();
+        assert!(super::linux_autostart_at(&xdg));
+        let desktop = std::fs::read_to_string(xdg.join("autostart/kiri.desktop")).unwrap();
+        assert!(desktop.contains("[Desktop Entry]") && desktop.contains("Exec=kiri ui\n"), "{desktop}");
+
+        super::set_linux_autostart_at(&xdg, false).unwrap();
+        assert!(!super::linux_autostart_at(&xdg));
+        assert!(!xdg.join("autostart/kiri.desktop").exists());
+        // Removing again when already absent succeeds.
+        super::set_linux_autostart_at(&xdg, false).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_registry_run_args_and_query_parsing() {
+        let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        let exe = r"C:\Users\me\AppData\Local\Kiri\kiri-win.exe";
+        let val = format!("\"{exe}\" --background");
+        let add = ["add", run_key, "/v", "Kiri", "/t", "REG_SZ", "/d", &val, "/f"];
+        assert_eq!(add[5], "REG_SZ");
+        assert_eq!(add[7], r#""C:\Users\me\AppData\Local\Kiri\kiri-win.exe" --background"#);
+        let parse = |ok: bool, stdout: &str, name: &str| {
+            ok && stdout.lines().any(|l| {
+                let mut parts = l.split_whitespace();
+                parts.next().is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    && parts.next().is_some_and(|t| t.eq_ignore_ascii_case("REG_SZ"))
+            })
+        };
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    Kiri    REG_SZ    \"C:\\Users\\me\\AppData\\Local\\Kiri\\kiri-win.exe\" --background\r\n\r\n";
+        assert!(parse(true, out, "Kiri"));
+        assert!(!parse(false, out, "Kiri"));
+        assert!(!parse(true, "", "Kiri"));
     }
 
     #[test]
@@ -2213,11 +3066,164 @@ mod tests {
         assert!(super::brands::IMAGES.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(super::brands::BRANDS.windows(2).all(|w| w[0].0 < w[1].0));
     }
+
+    #[test]
+    fn fresh_page_ready_on_containers_does_not_query_builds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static BUILDS_QUERIES: AtomicUsize = AtomicUsize::new(0);
+        fn count_builds() {
+            BUILDS_QUERIES.fetch_add(1, Ordering::AcqRel);
+        }
+        fn noop_ready(_: &super::Sender<super::Cmd>, _: bool) {}
+
+        BUILDS_QUERIES.store(0, Ordering::Release);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut emitted = Vec::new();
+
+        super::page_gone();
+        super::handle_with(
+            r#"{"cmd":"ready"}"#,
+            &tx,
+            false,
+            Some("containers"),
+            |ev| emitted.push(ev),
+            count_builds,
+            noop_ready,
+        );
+        assert_eq!(emitted, vec![r#"{"type":"view","view":"containers"}"#]);
+        assert_eq!(BUILDS_QUERIES.load(Ordering::Acquire), 0);
+        assert!(!super::BUILDS.is_busy());
+
+        // Default view (None -> page starts on Containers) also runs no builds query.
+        emitted.clear();
+        super::handle_with(
+            r#"{"cmd":"ready"}"#,
+            &tx,
+            false,
+            None,
+            |ev| emitted.push(ev),
+            count_builds,
+            noop_ready,
+        );
+        assert!(emitted.is_empty());
+        assert_eq!(BUILDS_QUERIES.load(Ordering::Acquire), 0);
+        assert!(!super::BUILDS.is_busy());
+
+        // Explicit "builds" request through the same handler still triggers it.
+        super::handle_with(
+            r#"{"cmd":"builds"}"#,
+            &tx,
+            false,
+            Some("containers"),
+            |ev| emitted.push(ev),
+            count_builds,
+            noop_ready,
+        );
+        assert_eq!(BUILDS_QUERIES.load(Ordering::Acquire), 1);
+    }
 }
 
 /// A command from the page. `autostart` and `view` are the window's: the
 /// page's "ready" acts on them.
 fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
+    handle_with(text, tx, autostart, view, emit, spawn_builds, ready_background);
+}
+
+fn ready_background(tx: &Sender<Cmd>, autostart: bool) {
+    // Listing the fonts takes a second or two the first time: done
+    // now, off the main thread, so Settings has them at once.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(3));
+        fonts_event();
+    });
+    emit(serde_json::json!({"type": "prefs", "prefs": prefs()}).to_string());
+    // KIRI_STAR_PROMPT=1 shows the star card now, asked before or not (for testing).
+    if std::env::var_os("KIRI_STAR_PROMPT").is_some() {
+        emit(r#"{"type":"starprompt"}"#.to_owned());
+    }
+    ask_language();
+    // The first time the app opens: ask, once, whether to use *.kiri.local (the Mac only, so far).
+    if cfg!(target_os = "macos") && !crate::flavor::dev() && !crate::daemon::dns::installed() && prefs()["domainsAsked"] != true {
+        set_pref("domainsAsked", true.into());
+        emit(r#"{"type":"welcome"}"#.to_owned());
+    }
+    std::thread::spawn(storage_status);
+    // A crash since the window last opened, for the page to
+    // offer a report; crash files go if the person allowed it.
+    std::thread::spawn(|| {
+        if let Some(crash) = diag::report::last_crash() {
+            emit(crash.to_string());
+        }
+    });
+    diag::report::spawn_crash_sender(Duration::from_secs(5), None);
+    // A newer release, checked when the window opens and every 6
+    // hours after (recheck.rs), quietly; one already downloaded; an
+    // engine still on an older build.
+    std::thread::spawn(|| update_check(false));
+    recheck::start(|| {
+        feed_check(false);
+        forge_check_bg(false);
+    });
+    // Another engine is here and nobody has chosen: ask once which
+    // builder docker build uses (after the welcome, if that shows).
+    std::thread::spawn(|| {
+        if let Some(engine) = crate::buildwith::ask() {
+            emit(serde_json::json!({"type": "buildask", "engine": engine}).to_string());
+        }
+        emit(crate::buildwith::event());
+    });
+    // Subprocess and socket probes run off the main UI thread so the
+    // window stays responsive from its first frame.
+    let tx = tx.clone();
+    let _ = std::thread::Builder::new().name("kiri-ready".into()).spawn(move || {
+        // Kiri Lite: fetch the docker CLI, Compose and buildx the
+        // first time, unless this Mac already has a docker CLI.
+        if crate::tools::lite() && !crate::tools::installed() && !other_docker_cli() {
+            setup_tools();
+        }
+        emit(domains_event());
+        emit_docker_state();
+        // Linux: Kiri checks it can run containers for this account
+        // first; until it can, the page shows the setup checklist and
+        // nothing starts (its Open Kiri sends "onbopen").
+        #[cfg(target_os = "linux")]
+        {
+            let checks = linux::onboarding::checks();
+            if linux::onboarding::needed(&checks) {
+                emit(checks.to_string());
+                return;
+            }
+        }
+        // The Mac: the first launch's steps that failed wait in the same
+        // checklist, over a window that works (the engine starts anyway).
+        #[cfg(target_os = "macos")]
+        {
+            let checks = macsetup::checks();
+            if macsetup::needed(&checks) {
+                emit(checks.to_string());
+            }
+        }
+        let _ = tx.send(Cmd::Refresh);
+        // Opening the window reaches the engine (starting its service if it
+        // isn't running) but doesn't wake it: asleep, it reads Ready, and the
+        // next docker command or action wakes it. One someone stopped waits
+        // for Start, unless quitting stopped it (stopOnQuit).
+        if (autostart || cfg!(target_os = "macos") || stop_on_quit()) && (!engine_stopped() || stop_on_quit()) {
+            let _ = tx.send(Cmd::Connect);
+        }
+    });
+}
+
+fn handle_with(
+    text: &str,
+    tx: &Sender<Cmd>,
+    autostart: bool,
+    view: Option<&str>,
+    mut emit_ev: impl FnMut(String),
+    spawn_builds_fn: fn(),
+    ready_bg: fn(&Sender<Cmd>, bool),
+) {
     let msg = match serde_json::from_str::<PageCmd>(text) {
         Ok(m) => m,
         // Said, not dropped quietly: a command the page sent wrong did nothing.
@@ -2337,16 +3343,10 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             std::thread::spawn(update_restart);
             Ok(())
         }
-        // What's new: the feed names the page, so only runkiri.com's.
+        // What's new: the feed names the page; notes_url_ok says which open.
         "updatenotes" => {
-            if msg
-                .name
-                .strip_prefix("https://runkiri.com/")
-                .is_some_and(|rest| {
-                    rest.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b))
-                })
-            {
+            if notes_url_ok(&msg.name) {
+
                 open(&msg.name);
             }
             Ok(())
@@ -2359,7 +3359,18 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             if msg.name == "theme" {
                 window::set_appearance(msg.value.as_str().unwrap_or("system"));
             }
+            let start_login = (msg.name == "startAtLogin").then(|| msg.value.as_bool()).flatten();
             set_pref(&msg.name, msg.value);
+            if let Some(on) = start_login {
+                std::thread::spawn(move || {
+                    if let Err(e) = setup::set_start_at_login(on) {
+                        diag::warn!("could not change start at sign-in", on = on, error = e);
+                        set_pref("startAtLogin", (!on).into());
+                        emit(notice("error", &e.to_string()));
+                        emit(serde_json::json!({"type": "prefs", "prefs": prefs()}).to_string());
+                    }
+                });
+            }
             Ok(())
         }
         // A language the page doesn't carry yet (it opens with one): its words,
@@ -2412,15 +3423,8 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
         }
         // The Builds view: BuildKit's history, read only while the view is open.
         "builds" => {
-            std::thread::spawn(|| {
-                emit(
-                    match crate::builds::list() {
-                        Ok(b) => serde_json::json!({"type": "builds", "builds": b}),
-                        Err(e) => serde_json::json!({"type": "builds", "error": e.to_string()}),
-                    }
-                    .to_string(),
-                )
-            });
+            spawn_builds_fn();
+
             Ok(())
         }
         "build" => {
@@ -2476,13 +3480,14 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             Ok(())
         }
         "savesbom" => {
-            match crate::scan::save_sbom(&msg.name, msg.id.parse().unwrap_or(0), &msg.path) {
+            let (name, at, path) = (msg.name, msg.id.parse().unwrap_or(0), msg.path);
+            std::thread::spawn(move || match crate::scan::save_sbom(&name, at, &path) {
                 Ok(to) => {
                     emit(notice("ok", &trf("Saved the SBOM to Downloads as {file}", &[("file", &to.file_name().unwrap_or_default().to_string_lossy())])));
                     reveal(&to);
                 }
                 Err(e) => emit(notice("error", &trf("Could not save the SBOM: {error}", &[("error", &e)]))),
-            }
+            });
             Ok(())
         }
         // Share: public links for a port or container, and the Share account.
@@ -2628,23 +3633,27 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
                 if let Err(e) = crate::builds::remove(&builder, &id) {
                     emit(notice("error", &trf("Couldn't remove the build: {error}", &[("error", &e)])));
                 }
-                emit(
-                    match crate::builds::list() {
-                        Ok(b) => serde_json::json!({"type": "builds", "builds": b}),
-                        Err(e) => serde_json::json!({"type": "builds", "error": e.to_string()}),
-                    }
-                    .to_string(),
-                )
+                spawn_builds_fn();
+
             });
             Ok(())
         }
         // Which engine plain `docker` uses: Kiri, or back to the one before.
         "usecontext" => {
-            let result = setup::use_context(&msg.name);
-            emit(status_event());
-            emit(serde_json::json!({"type": "usedcontext", "name": msg.name, "error": result.as_ref().err().map(|e| e.to_string())}).to_string());
+            let name = msg.name;
+            std::thread::spawn(move || {
+                let result = setup::use_context(&name);
+                emit_docker_state();
+                emit(serde_json::json!({"type": "usedcontext", "name": name, "error": result.as_ref().err().map(|e| e.to_string())}).to_string());
+            });
             Ok(())
         }
+        // Settings → Network: Docker socket state and taking /var/run/docker.sock when free.
+        "dockersock" => {
+            std::thread::spawn(emit_docker_state);
+            Ok(())
+        }
+        "takesocket" => tx.send(Cmd::TakeSocket),
         // Settings → Builds: clear Kiri's builder cache (`docker builder
         // prune --all`), which Images and Volumes don't list.
         "buildprune" => {
@@ -2676,6 +3685,12 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
                 }
                 emit(crate::buildwith::event());
             });
+            Ok(())
+        }
+        // Settings → Builds: Forge, Kiri's own build engine, for `kiri build`, on or off.
+        "nativebuild" => {
+            let set = msg.value.as_bool();
+            std::thread::spawn(move || native_build(set));
             Ok(())
         }
         // Settings → Import, from OrbStack or Docker Desktop.
@@ -2770,6 +3785,104 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             std::thread::spawn(move || router_ports(Some(body)));
             Ok(())
         }
+        // Settings → Storage: data directory location, validation, and moving.
+        "storage" => {
+            std::thread::spawn(storage_status);
+            Ok(())
+        }
+        "volumesizes" => {
+            spawn_volume_sizes();
+            Ok(())
+        }
+        "storagepick" => {
+            window::pick_folder(&tr("Choose a storage folder"), |path| {
+                if let Some(p) = path {
+                    std::thread::spawn(move || storage_check(Some(p.to_string_lossy().into_owned()), false, false));
+                }
+            });
+            Ok(())
+        }
+        "storagecheck" => {
+            let path = (!msg.path.trim().is_empty()).then(|| msg.path.clone());
+            let fresh = msg.value["fresh"] == true;
+            let reset = msg.value["reset"] == true;
+            std::thread::spawn(move || storage_check(path, fresh, reset));
+            Ok(())
+        }
+        "storagemove" => {
+            let path = (!msg.path.trim().is_empty()).then(|| msg.path.clone());
+            let fresh = msg.value["fresh"] == true;
+            let tx = tx.clone();
+            std::thread::spawn(move || storage_move(path, fresh, tx));
+            Ok(())
+        }
+        "storagereset" => {
+            let tx = tx.clone();
+            std::thread::spawn(move || storage_reset(tx));
+            Ok(())
+        }
+        "storageretry" => {
+            let tx = tx.clone();
+            std::thread::spawn(move || storage_retry(tx));
+            Ok(())
+        }
+        "storageremoveold" => {
+            std::thread::spawn(storage_remove_old);
+            Ok(())
+        }
+        "storagereclaim" => {
+            let tx = tx.clone();
+            std::thread::spawn(move || storage_reclaim(tx));
+            Ok(())
+        }
+        "storageprune" => {
+            let tx = tx.clone();
+            std::thread::spawn(move || storage_prune(tx));
+            Ok(())
+        }
+        // Settings → Builds: cache limit and idle timeout (/kiri/builder).
+        "buildersettings" => {
+            std::thread::spawn(|| builder_settings(None));
+            Ok(())
+        }
+        "setbuildersettings" => {
+            let body = msg.value;
+            std::thread::spawn(move || builder_settings(Some(body)));
+            Ok(())
+        }
+        "forgecheck" => {
+            std::thread::spawn(forge_check);
+            Ok(())
+        }
+        "forgeupdate" => {
+            std::thread::spawn(forge_update);
+            Ok(())
+        }
+        // Settings → Network: macOS outbound VM traffic (vm.json shared_nat).
+        "vmnet" => {
+            std::thread::spawn(|| vm_net(None));
+            Ok(())
+        }
+        "setvmnet" => {
+            let body = msg.value;
+            std::thread::spawn(move || vm_net(Some(body)));
+            Ok(())
+        }
+        // Settings → Appearance: macOS shell profile PATH (#556).
+        "shellpath" => {
+            std::thread::spawn(|| shell_path(None));
+            Ok(())
+        }
+        "setshellpath" => {
+            let body = msg.value;
+            std::thread::spawn(move || shell_path(Some(body)));
+            Ok(())
+        }
+        // Settings → About: Uninstall Kiri (macOS).
+        "uninstall" => {
+            std::thread::spawn(run_uninstall);
+            Ok(())
+        }
         // Settings → Resources.
         "resources" => {
             std::thread::spawn(|| resources(None));
@@ -2781,15 +3894,23 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             Ok(())
         }
         "restartvm" => {
-            std::thread::spawn(|| {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
                 let _op = diag::enter_op(diag::new_op("restartvm"));
-                let result = expect_ok(client::request("POST", "/kiri/sleep", None))
-                    .and_then(|()| expect_ok(client::request("POST", "/kiri/wake", None)));
+                emit(state("stopping", None));
+                let result = expect_ok(client::request("POST", "/kiri/sleep", None)).and_then(|()| {
+                    emit(state("booting", None));
+                    expect_ok(client::request("POST", "/kiri/wake", None))
+                });
+                emit(serde_json::json!({"type": "vmrestarted", "ok": result.is_ok()}).to_string());
+
                 match result {
                     Ok(()) => emit(notice("ok", &tr("The Linux VM restarted with the new resources"))),
                     Err(e) => emit(notice("error", &trf("Could not restart the VM: {error}", &[("error", &e)]))),
                 }
                 resources(None);
+                vm_net(None);
+                let _ = tx.send(Cmd::Refresh);
             });
             Ok(())
         }
@@ -2992,9 +4113,12 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             Ok(())
         }
         "terminal" => {
-            if let Err(e) = detail::terminal(&msg.name) {
-                emit(notice("error", &trf("Could not open Terminal: {error}", &[("error", &e)])));
-            }
+            let name = msg.name;
+            std::thread::spawn(move || {
+                if let Err(e) = detail::terminal(&name) {
+                    emit(notice("error", &trf("Could not open Terminal: {error}", &[("error", &e)])));
+                }
+            });
             Ok(())
         }
         "files" => {
@@ -3006,44 +4130,30 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             Ok(())
         }
         "download" => {
-            match detail::download(&msg.name, &msg.path) {
+            let (name, path) = (msg.name, msg.path);
+            std::thread::spawn(move || match detail::download(&name, &path) {
                 Ok(to) => {
                     emit(notice("ok", &trf("Saved to Downloads as {file}", &[("file", &to.file_name().unwrap_or_default().to_string_lossy())])));
                     reveal(&to);
                 }
                 Err(e) => emit(notice("error", &trf("Could not save the file: {error}", &[("error", &e)]))),
-            }
+            });
             Ok(())
         }
         "reveal" => {
-            if let Err(e) = detail::reveal(&msg.name, &msg.path) {
-                emit(notice("error", &e.to_string()));
-            }
+            let (name, path) = (msg.name, msg.path);
+            std::thread::spawn(move || {
+                if let Err(e) = detail::reveal(&name, &path) {
+                    emit(notice("error", &e.to_string()));
+                }
+            });
             Ok(())
         }
-        // Absolute host path for a container's log file (inspect `LogPath`).
-        "hostreveal" => {
-            let path = std::path::PathBuf::from(&msg.path);
-            if path.is_absolute() && !msg.path.contains('\0') {
-                reveal(&path);
-            } else {
-                emit(notice("error", "That path cannot be opened from here"));
-            }
-            Ok(())
-        }
-        // Only the container's own addresses: a page cannot open arbitrary URLs.
+        // Only Kiri's own pages and the containers' own addresses: a page
+        // cannot open arbitrary URLs (weburl.rs, shared with Windows).
         "open" => {
-            let local = msg
-                .name
-                .strip_prefix("http://")
-                .or_else(|| msg.name.strip_prefix("https://"))
-                .and_then(|r| r.split(['/', ':']).next())
-                .is_some_and(|h| {
-                    h == "localhost" || h.ends_with(".kiri.localhost") || h.ends_with(".kiri.local")
-                });
-            // A build warning's rule page (docs.docker.com/go/dockerfile/rule/…).
-            let docs = msg.name.strip_prefix("https://docs.docker.com/go/").is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-/".contains(&b)));
-            if local || docs || msg.name == "https://runkiri.com" || msg.name == "https://runkiri.com/share/notice" || msg.name == "https://canestack.com" || msg.name == "https://github.com/libracoder/kiri/issues/new" || msg.name == "https://github.com/libracoder/kiri" || msg.name == "https://github.com/anchore/grype" || msg.name == "https://login.docker.com/activate" || msg.name == "https://github.com/login/device" {
+            if crate::weburl::allowed(&msg.name) {
+
                 open(&msg.name);
             }
             Ok(())
@@ -3156,97 +4266,21 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
         }
         // The page is loaded, so events sent from now on will land.
         "ready" => {
-            // Listing the fonts takes a second or two the first time: done
-            // now, off the main thread, so Settings has them at once.
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(3));
-                fonts_event();
-            });
             if let Some(v) = view {
                 let mut ev = String::from(r#"{"type":"view","view":"#);
                 json_str(&mut ev, v);
                 ev.push('}');
-                emit(ev);
+                emit_ev(ev);
             }
-            emit(serde_json::json!({"type": "prefs", "prefs": prefs()}).to_string());
-            // KIRI_STAR_PROMPT=1 shows the star card now, asked before or not (for testing).
-            if std::env::var_os("KIRI_STAR_PROMPT").is_some() {
-                emit(r#"{"type":"starprompt"}"#.to_owned());
-            }
-            // Kiri Lite: fetch the docker CLI, Compose and buildx the
-            // first time, unless this Mac already has a docker CLI.
-            if crate::tools::lite() && !crate::tools::installed() && !other_docker_cli() {
-                setup_tools();
-            }
-            emit(domains_event());
-            emit(status_event());
-            // A crash since the window last opened, for the page to
-            // offer a report; crash files go if the person allowed it.
-            std::thread::spawn(|| {
-                if let Some(crash) = diag::report::last_crash() {
-                    emit(crash.to_string());
-                }
-            });
-            diag::report::spawn_crash_sender(Duration::from_secs(5), None);
-            // A newer release, checked when the window opens and every 6
-            // hours after (recheck.rs), quietly; one already downloaded; an
-            // engine still on an older build.
-            std::thread::spawn(|| update_check(false));
-            recheck::start(|| feed_check(false));
-            ask_language();
-            // The first time the app opens: ask, once, whether to use *.kiri.local (the Mac only, so far).
-            if cfg!(target_os = "macos")
-                && !crate::flavor::dev()
-                && !crate::daemon::dns::installed()
-                && prefs()["domainsAsked"] != true
-            {
-                set_pref("domainsAsked", true.into());
-                emit(r#"{"type":"welcome"}"#.to_owned());
-            }
-            // Another engine is here and nobody has chosen: ask once which
-            // builder docker build uses (after the welcome, if that shows).
-            std::thread::spawn(|| {
-                if let Some(engine) = crate::buildwith::ask() {
-                    emit(serde_json::json!({"type": "buildask", "engine": engine}).to_string());
-                }
-                emit(crate::buildwith::event());
-            });
-            // Linux: Kiri checks it can run containers for this account
-            // first; until it can, the page shows the setup checklist and
-            // nothing starts (its Open Kiri sends "onbopen").
-            #[cfg(target_os = "linux")]
-            {
-                let checks = linux::onboarding::checks();
-                if linux::onboarding::needed(&checks) {
-                    emit(checks.to_string());
-                    return;
-                }
-            }
-            // The Mac: the first launch's steps that failed wait in the same
-            // checklist, over a window that works (the engine starts anyway).
-            #[cfg(target_os = "macos")]
-            {
-                let checks = macsetup::checks();
-                if macsetup::needed(&checks) {
-                    emit(checks.to_string());
-                }
-            }
-            let _ = tx.send(Cmd::Refresh);
-            // Opening the window reaches the engine (starting its service if it
-            // isn't running) but doesn't wake it: asleep, it reads Ready, and the
-            // next docker command or action wakes it. One someone stopped waits
-            // for Start.
-            if autostart && !engine_stopped() {
-                tx.send(Cmd::Connect)
-            } else {
-                Ok(())
-            }
+            ready_bg(tx, autostart);
+            Ok(())
+
         }
         // The Linux setup checklist: check again, fix one or "all", open the
         // window once it's ready, or sign in again for the group to apply.
         #[cfg(target_os = "linux")]
         "onbcheck" => {
-            emit(linux::onboarding::checks().to_string());
+            std::thread::spawn(|| emit(linux::onboarding::checks().to_string()));
             Ok(())
         }
         #[cfg(target_os = "linux")]
@@ -3328,4 +4362,55 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
         }
         _ => Ok(()),
     };
+}
+
+#[cfg(test)]
+mod event_filter_tests {
+    #[test]
+    fn skips_exec_lifecycle_events_and_keeps_state_events() {
+        for exec_action in ["exec_create", "exec_start", "exec_die", "exec_detach", "exec_create: sh -c ls"] {
+            assert!(!super::event_changes_state(&serde_json::json!({"Type": "container", "Action": exec_action})));
+        }
+        for state_action in ["create", "start", "die", "stop", "pause", "unpause", "destroy", "pull", "delete"] {
+            assert!(super::event_changes_state(&serde_json::json!({"Type": "container", "Action": state_action})));
+        }
+    }
+}
+
+/// What's new's Read more: the feed names the page, so only a runkiri.com
+/// page, one of Kiri's releases on GitHub or Kiri Forge's repository there is
+/// opened.
+fn notes_url_ok(url: &str) -> bool {
+    const FORGE: &str = "https://github.com/libracoder/kiri-forge";
+    url == FORGE
+        || ["https://runkiri.com/", "https://github.com/libracoder/kiri/releases/", "https://github.com/libracoder/kiri-forge/"]
+            .iter()
+            .any(|p| url.strip_prefix(p).is_some_and(|rest| !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b))))
+}
+
+#[cfg(test)]
+mod notes_url_tests {
+    use super::notes_url_ok;
+
+    #[test]
+    fn only_runkiri_and_kiri_releases_open() {
+        assert!(notes_url_ok("https://runkiri.com/blog/kiri-0-3-0/"));
+        assert!(notes_url_ok("https://github.com/libracoder/kiri/releases/tag/v0.3.0"));
+        assert!(notes_url_ok("https://github.com/libracoder/kiri-forge"));
+        assert!(notes_url_ok("https://github.com/libracoder/kiri-forge/releases"));
+        for bad in [
+            "https://github.com/other/repo",
+            "https://github.com/libracoder/kiri/issues/1",
+            "https://github.com/libracoder/kiri-forge-other",
+            "https://github.com/libracoder/kiri/releases/../../../other/repo",
+            "https://runkiri.com/../x",
+            "https://github.com/libracoder/kiri-forge/x?y",
+            "https://github.com.evil.example/libracoder/kiri/releases/",
+            "http://github.com/libracoder/kiri/releases/x",
+            "https://github.com/libracoder/kiri/releases/x?y",
+            "https://runkiri.com/@x",
+        ] {
+            assert!(!notes_url_ok(bad), "{bad}");
+        }
+    }
 }

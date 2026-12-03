@@ -1,6 +1,7 @@
 //! HostConfig settings applied when a container starts, from the `opts`
 //! lines of `Run` and `Exec`: resource limits (`--ulimit`), sysctls,
-//! devices and device rules, and supplementary groups (`--group-add`). The
+//! devices and device rules, supplementary groups (`--group-add`), and the
+//! AppArmor profile on a Linux host that has AppArmor. The
 //! daemon has checked them already; this side refuses anything malformed
 //! rather than trusting it.
 
@@ -53,6 +54,17 @@ pub struct Node {
     pub gid: u32,
 }
 
+/// Container IPC namespace mode (`--ipc`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum IpcMode {
+    #[default]
+    Private,
+    Shareable,
+    Host,
+    None,
+    Container(String),
+}
+
 #[derive(Debug, Default)]
 pub struct HostOpts {
     /// (RLIMIT_* resource, soft, hard); u64::MAX is unlimited.
@@ -62,6 +74,26 @@ pub struct HostOpts {
     pub rules: Vec<Rule>,
     /// `--group-add`: names (looked up in the container's /etc/group) or ids.
     pub groups: Vec<String>,
+    /// `MaskedPaths` and `ReadonlyPaths` when the API set them; `None` keeps
+    /// the default (Docker's lists, or nothing for a privileged container).
+    pub masked: Option<Vec<CString>>,
+    pub readonly: Option<Vec<CString>>,
+    /// `--cgroupns host`: share the agent's cgroup namespace instead of
+    /// unsharing one rooted at the container's cgroup.
+    pub cgroupns_host: bool,
+    /// `--ipc`: `Private` by default.
+    pub ipc: IpcMode,
+    /// `--uts host`: share the agent's UTS namespace instead of unsharing one.
+    pub uts_host: bool,
+    /// Timer slack (`timerslack_ns`, in nanoseconds) applied to the container's
+    /// init process so high-frequency background pollers coalesce cleanly (#989).
+    pub timer_slack_ns: Option<u64>,
+    /// Keep `/dev/loopN` and `/dev/loopNpM` block nodes in the machine's `/dev`
+    /// tmpfs synced with `/sys/class/block` on kernel uevents (#977).
+    pub devsync_loop: bool,
+    /// The AppArmor profile the process runs under (see `apparmor`); none
+    /// leaves it as the agent is.
+    pub apparmor: Option<String>,
 }
 
 fn bad(line: &str) -> io::Error {
@@ -110,15 +142,73 @@ pub fn parse(list: StrList<'_>) -> io::Result<HostOpts> {
             }
             ["devrule", kind, major, minor, perms] => o.rules.push(devices::parse_rule(kind, major, minor, perms).ok_or_else(|| bad(line))?),
             ["group", g] if !g.is_empty() => o.groups.push((*g).to_owned()),
+            [kind @ ("masked" | "readonly"), paths @ ..] => {
+                let paths = paths
+                    .iter()
+                    .map(|p| {
+                        if p.starts_with('/') && !p.split('/').any(|c| c == "..") {
+                            CString::new(*p).map_err(|_| bad(line))
+                        } else {
+                            Err(bad(line))
+                        }
+                    })
+                    .collect::<io::Result<Vec<_>>>()?;
+                *(if *kind == "masked" { &mut o.masked } else { &mut o.readonly }) = Some(paths);
+            }
+            ["cgroupns", "host"] => o.cgroupns_host = true,
+            ["ipc", "private"] => o.ipc = IpcMode::Private,
+            ["ipc", "shareable"] => o.ipc = IpcMode::Shareable,
+            ["ipc", "host"] => o.ipc = IpcMode::Host,
+            ["ipc", "none"] => o.ipc = IpcMode::None,
+            ["ipc", "container", id] if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => {
+                o.ipc = IpcMode::Container((*id).to_owned());
+            }
+            ["uts", "host"] => o.uts_host = true,
+            ["timerslack", ns] => {
+                let ns: u64 = ns.parse().map_err(|_| bad(line))?;
+                if ns == 0 || ns > 1_000_000_000 {
+                    return Err(bad(line));
+                }
+                o.timer_slack_ns = Some(ns);
+            }
+            ["devsync", "loop"] => o.devsync_loop = true,
+            ["apparmor", p] if valid_profile(p) => o.apparmor = Some((*p).to_owned()),
             _ => return Err(bad(line)),
         }
     }
     Ok(o)
 }
 
+/// A profile name the kernel can be asked for: printable, no spaces (the
+/// request is `exec <name>`), not empty.
+fn valid_profile(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 255 && name.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// Docker's error for a device it cannot add.
 fn gather_error(path: &str, e: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("error gathering device information while adding custom device {path:?}: {e}"))
+}
+
+/// Returns `"kvm_intel"` or `"kvm_amd"` when `/proc/cpuinfo` `flags` advertises
+/// `vmx` or `svm`, so `--device /dev/kvm` on WSL 2 or a Linux host without
+/// `udev` autoloads the CPU's KVM module when `/dev/kvm` is not yet created (#1163).
+fn kvm_module_for_cpuinfo(cpuinfo: &str) -> Option<&'static str> {
+    for line in cpuinfo.lines() {
+        let Some((key, val)) = line.split_once(':') else { continue };
+        if key.trim() != "flags" {
+            continue;
+        }
+        for flag in val.split_ascii_whitespace() {
+            if flag == "vmx" {
+                return Some("kvm_intel");
+            }
+            if flag == "svm" {
+                return Some("kvm_amd");
+            }
+        }
+    }
+    None
 }
 
 /// The nodes `--device` asks for and the rules that let the container use
@@ -128,6 +218,13 @@ pub fn resolve_devices(opts: &HostOpts) -> io::Result<(Vec<Node>, Vec<Rule>)> {
     let mut rules = opts.rules.clone();
     for d in &opts.devices {
         let access = devices::access_bits(&d.perms).unwrap_or(devices::MKNOD | devices::READ | devices::WRITE);
+        if d.host == "/dev/kvm"
+            && fs::metadata(&d.host).is_err()
+            && let Ok(cpuinfo) = fs::read_to_string("/proc/cpuinfo")
+            && let Some(module) = kvm_module_for_cpuinfo(&cpuinfo)
+        {
+            let _ = super::firewall::try_modprobe(module);
+        }
         let meta = fs::metadata(&d.host).map_err(|e| gather_error(&d.host, errno_text(&e)))?;
         let mut found = Vec::new();
         if meta.is_dir() {
@@ -200,44 +297,83 @@ pub fn add_net_defaults(sysctls: &mut Vec<Sysctl>) {
     sysctls.splice(0..0, mine);
 }
 
+thread_local! {
+    static OWN_NS: std::cell::RefCell<[Option<(fs::File, (u64, u64))>; 3]> = const { std::cell::RefCell::new([None, None, None]) };
+}
+
+fn own_ns_entry(ns: Ns) -> io::Result<(std::os::fd::RawFd, (u64, u64))> {
+    let (slot, name) = match ns {
+        Ns::Net => (0, "net"),
+        Ns::Ipc => (1, "ipc"),
+        Ns::Uts => (2, "uts"),
+    };
+    OWN_NS.with(|arr| {
+        let mut arr = arr.borrow_mut();
+        if let Some((f, id)) = &arr[slot] {
+            return Ok((f.as_raw_fd(), *id));
+        }
+        let f = fs::File::open(format!("/proc/self/ns/{name}"))?;
+        let m = f.metadata()?;
+        let id = (m.dev(), m.ino());
+        let raw = f.as_raw_fd();
+        arr[slot] = Some((f, id));
+        Ok((raw, id))
+    })
+}
+
 /// Writes the sysctls from the agent, inside the container's namespaces:
 /// /proc/sys shows the calling task's network, IPC and UTS namespace, so
 /// the agent joins the one each key belongs to, writes, and comes back.
 /// Runs after the network is set up, so per-interface keys (eth0) exist.
-pub fn apply_sysctls(pid: libc::pid_t, sysctls: &[Sysctl]) -> io::Result<()> {
-    for s in sysctls {
-        let (name, kind) = match s.ns {
+pub fn apply_sysctls(pid: libc::pid_t, netns: Option<&fs::File>, sysctls: &[Sysctl]) -> io::Result<()> {
+    let mut i = 0;
+    while i < sysctls.len() {
+        let ns = sysctls[i].ns;
+        let mut end = i + 1;
+        while end < sysctls.len() && sysctls[end].ns == ns {
+            end += 1;
+        }
+        let (name, kind) = match ns {
             Ns::Net => ("net", libc::CLONE_NEWNET),
             Ns::Ipc => ("ipc", libc::CLONE_NEWIPC),
             Ns::Uts => ("uts", libc::CLONE_NEWUTS),
         };
-        let own = fs::File::open(format!("/proc/self/ns/{name}"))?;
-        let theirs = fs::File::open(format!("/proc/{pid}/ns/{name}"))?;
+        let (own_fd, own_id) = own_ns_entry(ns)?;
+        let opened;
+        let theirs = match (ns, netns) {
+            (Ns::Net, Some(f)) => f,
+            _ => {
+                opened = fs::File::open(format!("/proc/{pid}/ns/{name}"))?;
+                &opened
+            }
+        };
+        let tm = theirs.metadata()?;
         // The container shares the agent's own namespace (host network,
         // directly or through `--network container:`): the key would change
         // the whole VM or Linux host. The daemon refuses this first.
-        if same_namespace(&own, &theirs)? {
+        if (tm.dev(), tm.ino()) == own_id {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("sysctl {:?} not allowed in host {name} namespace", s.path.replace('/', ".")),
+                format!("sysctl {:?} not allowed in host {name} namespace", sysctls[i].path.replace('/', ".")),
             ));
         }
         sys::setns(theirs.as_raw_fd(), kind)?;
-        let written = fs::write(format!("/proc/sys/{}", s.path), &s.value);
+        let mut result = Ok(());
+        for s in &sysctls[i..end] {
+            if let Err(e) = fs::write(format!("/proc/sys/{}", s.path), &s.value) {
+                result = Err(io::Error::new(e.kind(), format!("write sysctl key {}: {}", s.path.replace('/', "."), errno_text(&e))));
+                break;
+            }
+        }
         // Coming back must work, or the agent itself is in the container.
-        if let Err(e) = sys::setns(own.as_raw_fd(), kind) {
+        if let Err(e) = sys::setns(own_fd, kind) {
             eprintln!("kiri-init: cannot leave a container's {name} namespace: {e}");
             std::process::abort();
         }
-        written.map_err(|e| io::Error::new(e.kind(), format!("write sysctl key {}: {}", s.path.replace('/', "."), errno_text(&e))))?;
+        result?;
+        i = end;
     }
     Ok(())
-}
-
-/// Two /proc/*/ns files name the same namespace when their inodes match.
-fn same_namespace(a: &fs::File, b: &fs::File) -> io::Result<bool> {
-    let (a, b) = (a.metadata()?, b.metadata()?);
-    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
 /// The limits the engine's agent sets on itself as it starts, before it
@@ -398,7 +534,63 @@ mod tests {
         assert_eq!(o.devices[0].container, "/dev/fuse");
         assert_eq!(o.rules.len(), 1);
         assert_eq!(o.groups, ["video"]);
-        for bad in ["sysctl\tnet\tkernel/core_pattern\t|x", "sysctl\tipc\tkernel/../x\t1", "sysctl\tuts\tkernel/hostname\tx", "rlimit\t99\t1\t1", "device\tdev\t/x\trwm", "nope"] {
+        assert!(o.masked.is_none() && o.readonly.is_none());
+        assert!(!o.cgroupns_host);
+        let buf = list(&["masked", "readonly\t/proc/sys\t/data", "cgroupns\thost"]);
+        let kiri_proto::Msg::Retain(l) = kiri_proto::decode(&buf).unwrap() else { panic!() };
+        let o = parse(l).unwrap();
+        assert_eq!(o.masked, Some(vec![]));
+        assert_eq!(o.readonly, Some(vec![c"/proc/sys".to_owned(), c"/data".to_owned()]));
+        assert!(o.cgroupns_host);
+        assert_eq!(o.timer_slack_ns, None);
+        let buf = list(&["timerslack\t10000000", "devsync\tloop", "apparmor\tkiri-default", "ipc\tshareable", "uts\thost"]);
+        let kiri_proto::Msg::Retain(l) = kiri_proto::decode(&buf).unwrap() else { panic!() };
+        let o = parse(l).unwrap();
+        assert_eq!(o.timer_slack_ns, Some(10_000_000));
+        assert!(o.devsync_loop);
+        assert_eq!(o.apparmor.as_deref(), Some("kiri-default"));
+        assert_eq!(o.ipc, IpcMode::Shareable);
+        assert!(o.uts_host);
+        let buf = list(&["ipc\tcontainer\t0123456789ab"]);
+        let kiri_proto::Msg::Retain(l) = kiri_proto::decode(&buf).unwrap() else { panic!() };
+        assert_eq!(parse(l).unwrap().ipc, IpcMode::Container("0123456789ab".into()));
+        let buf = list(&["group\tvideo"]);
+        let kiri_proto::Msg::Retain(l) = kiri_proto::decode(&buf).unwrap() else { panic!() };
+        assert_eq!(parse(l).unwrap().apparmor, None);
+        for bad_path in ["masked\tproc/kcore", "masked\t/../etc", "readonly\t/proc/../etc"] {
+            let buf = list(&[bad_path]);
+            let kiri_proto::Msg::Retain(l) = kiri_proto::decode(&buf).unwrap() else { panic!() };
+            assert!(parse(l).is_err(), "{bad_path}");
+        }
+        for bad in [
+            "apparmor\t",
+            "apparmor\ttwo words",
+            "apparmor\ta\tb",
+            "sysctl\tnet\tkernel/core_pattern\t|x",
+            "sysctl\tipc\tkernel/../x\t1",
+            "sysctl\tuts\tkernel/hostname\tx",
+            "rlimit\t99\t1\t1",
+            "device\tdev\t/x\trwm",
+            "cgroupns",
+            "cgroupns\tprivate",
+            "cgroupns\tbogus",
+            "ipc",
+            "ipc\tbogus",
+            "ipc\tcontainer",
+            "ipc\tcontainer\t",
+            "ipc\tcontainer\t../bad",
+            "uts",
+            "uts\tprivate",
+            "uts\tbogus",
+            "timerslack",
+            "timerslack\t0",
+            "timerslack\t1000000001",
+            "timerslack\tnope",
+            "devsync",
+            "devsync\tall",
+            "devsync\tloop\textra",
+            "nope",
+        ] {
             let buf = list(&[bad]);
             let kiri_proto::Msg::Retain(l) = kiri_proto::decode(&buf).unwrap() else { panic!() };
             assert!(parse(l).is_err(), "{bad}");
@@ -409,11 +601,39 @@ mod tests {
     fn own_namespace_is_refused() {
         // A "container" that is this very process shares every namespace.
         let me = std::process::id() as libc::pid_t;
-        let own = fs::File::open("/proc/self/ns/net").unwrap();
-        assert!(same_namespace(&own, &fs::File::open(format!("/proc/{me}/ns/net")).unwrap()).unwrap());
-        assert!(!same_namespace(&own, &fs::File::open("/proc/self/ns/ipc").unwrap()).unwrap());
+        let (_, own_net) = own_ns_entry(Ns::Net).unwrap();
+        let me_net = fs::File::open(format!("/proc/{me}/ns/net")).unwrap().metadata().unwrap();
+        let me_ipc = fs::File::open("/proc/self/ns/ipc").unwrap().metadata().unwrap();
+        assert_eq!(own_net, (me_net.dev(), me_net.ino()));
+        assert_ne!(own_net, (me_ipc.dev(), me_ipc.ino()));
         let s = Sysctl { ns: Ns::Net, path: "net/ipv4/ip_unprivileged_port_start".into(), value: "77".into() };
-        let e = apply_sysctls(me, &[s]).unwrap_err();
+        let e = apply_sysctls(me, None, &[s]).unwrap_err();
         assert_eq!(e.to_string(), "sysctl \"net.ipv4.ip_unprivileged_port_start\" not allowed in host net namespace");
+    }
+
+    #[test]
+    fn kvm_module_for_cpuinfo_and_kiri_start_autoload() {
+        assert_eq!(
+            kvm_module_for_cpuinfo("processor\t: 0\nflags\t\t: fpu vme de vmx sse2\n"),
+            Some("kvm_intel")
+        );
+        assert_eq!(
+            kvm_module_for_cpuinfo("processor\t: 0\nflags\t\t: fpu svm npt lbrv\n"),
+            Some("kvm_amd")
+        );
+        assert_eq!(
+            kvm_module_for_cpuinfo("processor\t: 0\nflags\t\t: fpu svm_lock vmx_disabled\n"),
+            None
+        );
+        assert_eq!(
+            kvm_module_for_cpuinfo("Features\t: fp asimd evtstrm aes pmull\n"),
+            None
+        );
+        let script = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contrib/wsl/kiri-linux/kiri-start"),
+        )
+        .unwrap();
+        assert!(script.contains("modprobe -q kvm_intel 9>&- 2>/dev/null || true"));
+        assert!(script.contains("modprobe -q kvm_amd 9>&- 2>/dev/null || true"));
     }
 }

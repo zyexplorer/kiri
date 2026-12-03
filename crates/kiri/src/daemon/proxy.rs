@@ -23,8 +23,32 @@ pub struct Effective {
     pub pac: bool,
 }
 
+#[cfg(test)]
+static TEST_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 pub fn path() -> Option<PathBuf> {
-    super::state_dir().ok().map(|d| d.join("proxy.json"))
+    #[cfg(test)]
+    {
+        TEST_PATH.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    #[cfg(not(test))]
+    {
+        super::state_dir().ok().map(|d| d.join("proxy.json"))
+    }
+}
+
+#[cfg(test)]
+pub fn set_test_path(p: Option<PathBuf>) {
+    *TEST_PATH.lock().unwrap_or_else(|e| e.into_inner()) = p;
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+#[cfg(test)]
+pub fn reset_for_test() {
+    *HOST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *RELAY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *TEST_PATH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 pub fn settings() -> Value {
@@ -56,39 +80,42 @@ static CACHE: Mutex<Option<(Instant, Value, Effective)>> = Mutex::new(None);
 
 pub fn effective() -> Effective {
     let s = settings();
-    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, from, e)) = c.as_ref() {
-        if at.elapsed() < Duration::from_secs(10) && *from == s {
+    let mode = s["mode"].as_str().unwrap_or("system");
+    let use_cache = matches!(mode, "custom" | "none")
+        || (cfg!(all(target_os = "macos", not(test))) && HOST.lock().unwrap_or_else(|e| e.into_inner()).is_none() && !has_env_proxy());
+    if use_cache {
+        let c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, from, e)) = c.as_ref()
+            && at.elapsed() < Duration::from_secs(10)
+            && *from == s
+        {
             return e.clone();
         }
     }
-    let list = |v: &str| {
-        v.split([',', ' '])
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    let url = |v: &str| {
-        (!v.trim().is_empty()).then(|| {
-            if v.contains("://") {
-                v.trim().to_owned()
-            } else {
-                format!("http://{}", v.trim())
-            }
-        })
-    };
-    let e = match s["mode"].as_str() {
-        Some("custom") => Effective {
-            http: url(s["http"].as_str().unwrap_or("")),
-            https: url(s["https"].as_str().unwrap_or("")),
-            no_proxy: list(s["no_proxy"].as_str().unwrap_or("")),
-            pac: false,
-        },
-        Some("none") => Effective::default(),
+    let list = |v: &str| v.split([',', ' ']).map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let url = |v: &str| (!v.trim().is_empty()).then(|| if v.contains("://") { v.trim().to_owned() } else { format!("http://{}", v.trim()) });
+    let e = match mode {
+        "custom" => Effective { http: url(s["http"].as_str().unwrap_or("")), https: url(s["https"].as_str().unwrap_or("")), no_proxy: list(s["no_proxy"].as_str().unwrap_or("")), pac: false },
+        "none" => Effective::default(),
         _ => system(),
     };
-    *c = Some((Instant::now(), s, e.clone()));
+    if use_cache {
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), s, e.clone()));
+    }
+    e
+}
+
+/// Whether proxy use is explicitly turned off in Settings -> Network.
+pub fn is_disabled() -> bool {
+    settings()["mode"].as_str() == Some("none")
+}
+
+/// Like [`effective`], with loopback proxy URLs rewritten through `kiri-win`'s
+/// WSL relay (`dialled`) so subprocesses such as `grype` reach a Windows proxy.
+pub fn effective_dialled() -> Effective {
+    let mut e = effective();
+    e.http = e.http.map(dialled);
+    e.https = e.https.map(dialled);
     e
 }
 
@@ -101,46 +128,50 @@ pub fn set_host(e: Effective) {
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// Windows' settings if kiri-win sent them, else this machine's proxy
-/// variables, as Linux programs take them.
-#[cfg(not(target_os = "macos"))]
-fn system() -> Effective {
-    if let Some(e) = HOST.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        return e;
-    }
-    let var = |k: &str| {
-        std::env::var(k)
-            .or_else(|_| std::env::var(k.to_ascii_lowercase()))
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-    };
-    let no_proxy = var("NO_PROXY")
-        .map(|v| {
-            v.split(',')
-                .map(str::trim)
-                .filter(|x| !x.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+fn has_env_proxy() -> bool {
+    ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+        .into_iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
+}
+
+fn env_effective() -> Effective {
+    let var = |k: &str| std::env::var(k).or_else(|_| std::env::var(k.to_ascii_lowercase())).ok().filter(|v| !v.trim().is_empty());
+    let all = var("ALL_PROXY");
+    let no_proxy = var("NO_PROXY").map(|v| v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned).collect()).unwrap_or_default();
     Effective {
-        http: var("HTTP_PROXY"),
-        https: var("HTTPS_PROXY"),
+        http: var("HTTP_PROXY").or_else(|| all.clone()),
+        https: var("HTTPS_PROXY").or(all),
         no_proxy,
         pac: false,
     }
 }
 
-/// macOS's proxy settings for the current network, from `scutil --proxy`.
-#[cfg(target_os = "macos")]
+/// Windows' settings if kiri-win sent them, else this machine's proxy
+/// variables, as Linux programs take them.
+#[cfg(any(not(target_os = "macos"), test))]
 fn system() -> Effective {
-    let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
+    if let Some(e) = HOST.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return e;
+    }
+    env_effective()
+}
+
+/// macOS's proxy settings for the current network, from `scutil --proxy`,
+/// falling back to proxy environment variables when macOS sets none.
+#[cfg(all(target_os = "macos", not(test)))]
+fn system() -> Effective {
+    if let Some(e) = HOST.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return e;
+    }
+    let sc = std::process::Command::new("/usr/sbin/scutil")
         .arg("--proxy")
         .output()
-    else {
-        return Effective::default();
-    };
-    parse_scutil(&String::from_utf8_lossy(&out.stdout))
+        .map(|out| parse_scutil(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default();
+    if sc.http.is_some() || sc.https.is_some() || sc.pac {
+        return sc;
+    }
+    env_effective()
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -186,6 +217,7 @@ static RELAY: Mutex<Option<HashMap<u16, u16>>> = Mutex::new(None);
 
 pub fn set_relay(map: HashMap<u16, u16>) {
     *RELAY.lock().unwrap_or_else(|e| e.into_inner()) = Some(map);
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// The address a proxy is dialled at: through kiri-win's relay when it is
@@ -196,9 +228,55 @@ fn dialled(url: String) -> String {
 }
 
 /// For kiri-image: the proxy registry requests use. Registries are https.
-pub fn for_registry() -> Option<Option<(String, Vec<String>)>> {
+pub fn for_registry() -> kiri_image::ProxyChoice {
+    let s = settings();
+    if s["mode"].as_str() == Some("none") {
+        return Some(None);
+    }
     let e = effective();
-    Some(e.https.or(e.http).map(|url| (dialled(url), e.no_proxy)))
+    match e.https.or(e.http) {
+        Some(url) => Some(Some((dialled(url), e.no_proxy))),
+        None if s["mode"].as_str() == Some("custom") || HOST.lock().unwrap_or_else(|e| e.into_inner()).is_some() => Some(None),
+        None => None,
+    }
+}
+
+/// Proxy choice for Kiri's HTTP clients (`forge_mgr`, `tools`, `update`,
+/// `ui::announce`): honours Settings -> Network (`custom` and `none`), Windows
+/// `HOST` + `RELAY` inside WSL2, and daemon `scutil` settings, while preserving
+/// `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` for standalone CLI runs.
+pub fn for_client() -> kiri_image::ProxyChoice {
+    let s = settings();
+    match s["mode"].as_str() {
+        Some("none") => return Some(None),
+        Some("custom") => {
+            let e = effective();
+            return Some(e.https.or(e.http).map(|url| (dialled(url), e.no_proxy)));
+        }
+        _ => {}
+    }
+    if HOST.lock().unwrap_or_else(|e| e.into_inner()).is_some() || kiri_image::has_proxy_source() {
+        return for_registry();
+    }
+    if has_env_proxy() {
+        if RELAY.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            return None;
+        }
+        let e = env_effective();
+        return e.https.or(e.http).map(|url| Some((dialled(url), e.no_proxy)));
+    }
+    for_registry()
+}
+
+/// `ureq` proxy configuration from [`for_client`].
+pub fn ureq_proxy() -> Option<Option<ureq::Proxy>> {
+    kiri_image::ureq_proxy(for_client())
+}
+
+/// `ureq` proxy configuration from [`for_client`] for a specific `url`,
+/// evaluating `no_proxy` (including `host:port` entries).
+pub fn ureq_for_url(url: &str) -> Option<Option<ureq::Proxy>> {
+    kiri_image::ureq_proxy_for_url(for_client(), url)
 }
 
 /// The proxy pulls go through, as set (not as relayed) and without a
@@ -223,11 +301,11 @@ pub fn container_env() -> Vec<String> {
     if settings()["containers"] != true {
         return Vec::new();
     }
-    let e = effective();
-    let inside = |u: &str| {
-        u.replace("://127.0.0.1", "://host.docker.internal")
-            .replace("://localhost", "://host.docker.internal")
-    };
+    container_env_for(&effective())
+}
+
+pub(super) fn container_env_for(e: &Effective) -> Vec<String> {
+    let inside = |u: &str| u.replace("://127.0.0.1", "://host.docker.internal").replace("://localhost", "://host.docker.internal");
     let mut env = Vec::new();
     for (k, v) in [
         ("HTTP_PROXY", e.http.as_deref()),
@@ -258,10 +336,35 @@ pub fn container_env() -> Vec<String> {
 }
 
 pub fn report() -> Value {
+    report_for(&super::caller::Caller::Host)
+}
+
+/// Proxy settings and effective URLs for `GET /kiri/proxy`. Credentials
+/// (`user:password@`) are preserved only for `Caller::Host` (the Settings UI)
+/// and stripped for `Caller::Container` and `Caller::Wsl`.
+pub fn report_for(caller: &super::caller::Caller) -> Value {
+    redact_report(report_raw(), *caller != super::caller::Caller::Host)
+}
+
+fn report_raw() -> Value {
     let e = effective();
     json!({"settings": settings(), "effective": {"http": e.http, "https": e.https, "no_proxy": e.no_proxy, "pac": e.pac}})
 }
 
+fn redact_report(mut v: Value, strip_credentials: bool) -> Value {
+    if !strip_credentials {
+        return v;
+    }
+    for k in ["http", "https"] {
+        if let Some(s) = v["settings"][k].as_str().filter(|s| !s.is_empty()) {
+            v["settings"][k] = Value::String(without_password(s.to_owned()));
+        }
+        if let Some(s) = v["effective"][k].as_str() {
+            v["effective"][k] = Value::String(without_password(s.to_owned()));
+        }
+    }
+    v
+}
 /// Writes a file only this user can read: proxy settings may carry a
 /// `http://user:pass@host` credential.
 fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -291,6 +394,17 @@ mod tests {
         assert_eq!(shown("http://me:se@cret@127.0.0.1:7892"), "http://127.0.0.1:7892");
         assert_eq!(shown("me:pw@proxy.corp:3128"), "proxy.corp:3128");
         assert_eq!(shown("http://proxy.corp:3128/a@b"), "http://proxy.corp:3128/a@b");
+
+        let raw = serde_json::json!({
+            "settings": {"mode": "custom", "http": "http://alice:s3cr3t@127.0.0.1:8080", "https": "user:pw@proxy.corp:8443", "no_proxy": "localhost", "containers": false},
+            "effective": {"http": "http://alice:s3cr3t@127.0.0.1:8080", "https": "http://user:pw@proxy.corp:8443", "no_proxy": ["localhost"], "pac": false}
+        });
+        assert_eq!(super::redact_report(raw.clone(), false), raw);
+        let redacted = super::redact_report(raw, true);
+        assert_eq!(redacted["settings"]["http"], "http://127.0.0.1:8080");
+        assert_eq!(redacted["settings"]["https"], "proxy.corp:8443");
+        assert_eq!(redacted["effective"]["http"], "http://127.0.0.1:8080");
+        assert_eq!(redacted["effective"]["https"], "http://proxy.corp:8443");
     }
 
     #[test]

@@ -132,27 +132,49 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 /// Engine alpine test: Skip for now (vs Cancel, which aborts the step).
 static SKIP_TEST: AtomicBool = AtomicBool::new(false);
 
-fn dir() -> PathBuf {
+pub(crate) fn dir() -> PathBuf {
     crate::paths::kiri_dir()
 }
 
+/// Strips embedded UTF-16 NULs (`\0`), byte-order marks (`\u{feff}`), and
+/// surrounding whitespace from a persisted WSL distro name.
+pub(crate) fn clean_distro_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|&c| c != '\0' && c != '\u{feff}').collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn saved_from(path: &Path) -> Saved {
+    let mut s: Saved = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    s.distro = s.distro.as_deref().and_then(clean_distro_name);
+    s
+}
+
 fn saved() -> Saved {
-    std::fs::read(dir().join("setup.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    saved_from(&dir().join("setup.json"))
 }
 
 /// The WSL distro setup put the engine in, if it has.
 pub(crate) fn saved_distro() -> Option<String> {
-    saved().distro
+    saved().distro.as_deref().and_then(clean_distro_name)
+}
+
+fn save_to(path: &Path, s: &Saved) {
+    let mut cleaned = s.clone();
+    cleaned.distro = cleaned.distro.as_deref().and_then(clean_distro_name);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, serde_json::to_vec_pretty(&cleaned).unwrap_or_default());
 }
 
 fn save(s: &Saved) {
-    let _ = std::fs::create_dir_all(dir());
-    let _ = std::fs::write(dir().join("setup.json"), serde_json::to_vec_pretty(s).unwrap_or_default());
+    save_to(&dir().join("setup.json"), s);
 }
 
 /// The distro setup put Kiri in, for the bridge.
 pub fn distro() -> Option<String> {
-    saved().distro
+    saved_distro()
 }
 
 /// Suggested parent for a new WSL disk: `D:\kiri-wsl` when D: exists, else
@@ -316,10 +338,19 @@ fn quiet(program: &str) -> Command {
     c
 }
 
-/// Decode WSL stdout/stderr. Listing is historically UTF-16LE; with
-/// `WSL_UTF8=1` (and some newer builds) it is UTF-8. Chinese messages in
-/// UTF-16 have non-zero high bytes, so an ASCII-only UTF-16 sniff is not
-/// enough — otherwise CJK becomes the garbage shown on the setup error row.
+/// WSL's own messages are UTF-16LE, in the language of the Windows it runs
+/// on; what a Linux program prints through wsl.exe is UTF-8 (`WSL_UTF8=1`
+/// when the installed WSL honours it). WSL's UTF-16 always has ASCII in it
+/// (its `Wsl/...` error codes, CRLFs, spaces), whose units carry a NUL high
+/// byte at an odd offset; UTF-8 text has none. So a byte-order mark, or such
+/// NULs in at least a quarter of the units, reads as UTF-16LE, and anything
+/// else as UTF-8. UTF-16 with no ASCII and no BOM at all is the one thing this
+/// cannot tell from UTF-8. NULs and a leading BOM are dropped either way.
+/// Combines wsl.exe's stdout and stderr, decoding UTF-16LE when WSL speaks it.
+pub(crate) fn wsl_output(stdout: &[u8], stderr: &[u8]) -> String {
+    wsl_text(stdout) + &wsl_text(stderr)
+}
+
 fn wsl_text(bytes: &[u8]) -> String {
     let bytes = match bytes {
         [0xFF, 0xFE, rest @ ..] => rest,
@@ -383,7 +414,12 @@ fn restarted_since(at: u64) -> bool {
 }
 
 /// Whether the window should open on setup rather than Kiri.
+/// Never opens setup (which could re-create an empty distro) when a custom
+/// storage folder in `storage.json` is currently offline.
 pub fn needed() -> bool {
+    if crate::storage::unavailable().is_some() {
+        return false;
+    }
     let s = saved();
     !s.done || s.distro.as_deref().is_none_or(|d| !distros().iter().any(|x| x == d))
 }
@@ -490,7 +526,7 @@ fn run(step: &'static str, work: impl FnOnce() -> io::Result<()> + Send + 'stati
         s.progress = None;
         s.log.clear();
     });
-    std::thread::spawn(move || {
+    if let Err(e) = crate::win::spawn_thread("kiri-setup-step", move || {
         let r = work();
         BUSY.store(false, Ordering::SeqCst);
         if let Err(e) = r {
@@ -516,7 +552,10 @@ fn run(step: &'static str, work: impl FnOnce() -> io::Result<()> + Send + 'stati
                 }
             });
         }
-    });
+    }) {
+        BUSY.store(false, Ordering::SeqCst);
+        update(|s| s.error = Some(e.to_string()));
+    }
 }
 
 /// Bytes in MB as the page shows them (1 MB = 1,000,000 bytes, rounded),
@@ -772,6 +811,9 @@ fn install_linux(kind: &str) -> io::Result<()> {
         // The engine binaries install.sh copies are checked too.
         verified("kiri")?;
         verified("kiri-init")?;
+        if bundle().join("kiri-forge").is_file() {
+            verified("kiri-forge")?;
+        }
         let install = to_wsl(&distro, &verified("install.sh")?)?;
         wsl_ok(quiet("wsl.exe").args(["-d", &distro, "-u", "root", "--", "sh", &install]))?;
         let _ = seed_hub_mirror(&distro);
@@ -1102,13 +1144,17 @@ fn tools() -> io::Result<()> {
     update(|s| {
         s.step = "tools";
         s.progress = None;
-        s.tasks = tasks(&["docker 29.9.2".to_owned(), "Compose v5.6.1".to_owned(), "buildx v0.38.1".to_owned(), tr("docker build on Kiri"), tr("Make Kiri the default")]);
+        s.tasks = tasks(&["docker 29.9.2".to_owned(), "Compose v5.8.0".to_owned(), "buildx v0.38.1".to_owned(), tr("docker build on Kiri"), tr("Make Kiri the default")]);
     });
     task(0, "active", "");
     for f in ["bin/docker.exe", "bin/kiri.exe", "bin/cli-plugins/docker-compose.exe", "bin/cli-plugins/docker-buildx.exe"] {
         verified(f)?;
     }
     let make_default = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default);
+    let before_ctx = crate::dockerctx::docker_dir().and_then(|d| {
+        let cfg: Value = crate::dockerctx::read_json(&d.join("config.json")).ok()?;
+        cfg["currentContext"].as_str().map(str::to_owned)
+    });
     // setup-tools.ps1 (contrib/windows), checked like the bundle's other
     // files and run from its file with its parameters as arguments. Not a
     // copy in this binary run through [scriptblock]::Create from Base64:
@@ -1124,12 +1170,13 @@ fn tools() -> io::Result<()> {
     let stdout = child.stdout.take().ok_or_else(|| io::Error::other("no output"))?;
     // stderr is drained as it comes: docker writes progress there, and a
     // full pipe would stall the script. It is only a fallback for the error.
-    let stderr = child.stderr.take().map(|mut e| {
-        std::thread::spawn(move || {
+    let stderr = child.stderr.take().and_then(|mut e| {
+        crate::win::spawn_thread("kiri-setup-stderr", move || {
             let mut s = String::new();
             let _ = e.read_to_string(&mut s);
             s
         })
+        .ok()
     });
     // The script reports its own failure as "ERROR <why>" on stdout, so
     // the message is the real one, not whatever docker said on stderr first.
@@ -1153,6 +1200,22 @@ fn tools() -> io::Result<()> {
             .unwrap_or_else(|| "installing the Docker tools failed".to_owned());
         return Err(io::Error::other(why));
     }
+    // The user may have toggled "Make Kiri the default for docker" while
+    // setup-tools.ps1 ran, after `make_default` above was already read (#369).
+    let want_default = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default);
+    if want_default {
+        crate::engine::use_kiri_context()?;
+        if !make_default {
+            task(4, "done", "");
+        }
+    } else if make_default
+        && let Some(dir) = crate::dockerctx::docker_dir()
+    {
+        let _ = crate::dockerctx::set_current(&dir.join("config.json"), before_ctx.as_deref().unwrap_or("default"));
+        task(4, "done", &tr("skipped"));
+    }
+    let bin_dir = dir().join("bin");
+    let _ = crate::dockerctx::ensure_windows_forge_exe(&bin_dir, &bin_dir.join("kiri.exe"));
     // From here on Kiri runs from %LOCALAPPDATA%\Kiri, not the download folder.
     if let Ok(exe) = std::env::current_exe() {
         let installed = dir().join("kiri-win.exe");
@@ -1170,6 +1233,13 @@ fn tools() -> io::Result<()> {
 /// Ready → Open Kiri: remember setup is done, start at sign-in if asked.
 fn finish() {
     let autostart = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_none_or(|s| s.autostart);
+    crate::engine::heal_docker_config(&crate::client::pipe());
+    // Apply "Make Kiri the default for docker" on finish too (e.g. if checked after tools finished).
+    if STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default)
+        && let Err(e) = crate::engine::use_kiri_context()
+    {
+        crate::serve::log(&format!("docker context: could not make kiri default ({e})"));
+    }
     // Which builder docker build uses: asked with another engine here, Kiri's without.
     let asked = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|s| s.other_docker).map(|s| s.build_kiri);
     let built = match asked {
@@ -1186,18 +1256,84 @@ fn finish() {
     save(&s);
     crate::serve::set_setup_pending(false);
     let exe = dir().join("kiri-win.exe");
-    let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     if autostart {
         if exe.is_file() {
-            let _ = quiet("reg.exe").args(["add", run_key, "/v", "Kiri", "/t", "REG_SZ", "/d", &format!("\"{}\" --background", exe.display()), "/f"]).status();
+            let _ = set_start_at_login_named(RUN_VALUE, true, &exe);
         } else {
             crate::serve::log("not set to start at sign-in: kiri-win.exe is not installed");
         }
     } else {
-        let _ = quiet("reg.exe").args(["delete", run_key, "/v", "Kiri", "/f"]).status();
+        let _ = set_start_at_login_named(RUN_VALUE, false, &exe);
     }
     let _ = quiet("reg.exe").args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce", "/v", "KiriSetup", "/f"]).status();
     Handle.run(|ui| ui.navigate_main());
+}
+
+pub const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+pub const RUN_VALUE: &str = "Kiri";
+
+pub fn run_reg_value(exe: &Path) -> String {
+    format!("\"{}\" --background", exe.display())
+}
+
+pub fn run_reg_args(value_name: &str, on: bool, exe: &Path) -> Vec<String> {
+    if on {
+        vec![
+            "add".into(),
+            RUN_KEY.into(),
+            "/v".into(),
+            value_name.into(),
+            "/t".into(),
+            "REG_SZ".into(),
+            "/d".into(),
+            run_reg_value(exe),
+            "/f".into(),
+        ]
+    } else {
+        vec!["delete".into(), RUN_KEY.into(), "/v".into(), value_name.into(), "/f".into()]
+    }
+}
+
+#[cfg(test)]
+pub fn parse_run_reg_query(status_ok: bool, stdout: &str, value_name: &str) -> bool {
+    status_ok
+        && stdout.lines().any(|l| {
+            let mut parts = l.split_whitespace();
+            parts.next().is_some_and(|n| n.eq_ignore_ascii_case(value_name))
+                && parts.next().is_some_and(|t| t.eq_ignore_ascii_case("REG_SZ"))
+        })
+}
+
+pub fn start_at_login_named(value_name: &str) -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0".encode_utf16().collect();
+    let val: Vec<u16> = value_name.encode_utf16().chain([0]).collect();
+    let mut size: u32 = 0;
+    // SAFETY: valid NUL-terminated UTF-16 registry subkey and value name; null pvData queries existence and type.
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, subkey.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) == 0 }
+}
+
+pub fn start_at_login() -> bool {
+    start_at_login_named(RUN_VALUE)
+}
+
+pub fn set_start_at_login_named(value_name: &str, on: bool, exe: &Path) -> io::Result<()> {
+    if !on && !start_at_login_named(value_name) {
+        return Ok(());
+    }
+    let args = run_reg_args(value_name, on, exe);
+    let out = quiet("reg.exe").args(&args).output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned()))
+    }
+}
+
+pub fn set_start_at_login(on: bool) -> io::Result<()> {
+    let installed = dir().join("kiri-win.exe");
+    let exe = if installed.is_file() { installed } else { std::env::current_exe()? };
+    set_start_at_login_named(RUN_VALUE, on, &exe)
 }
 
 fn copy_to_clipboard(text: &str) {
@@ -1226,7 +1362,7 @@ pub fn on_message(msg: &str) {
         // cold WSL can take long (and the ping has no deadline): off the
         // window's thread, so it keeps drawing and answering.
         "setup-ready" => {
-            std::thread::spawn(|| {
+            crate::win::spawn_logged("kiri-setup-ready", || {
                 let s = saved();
                 let step = current_step(&s);
                 let mut fresh = fresh_state(step, &s);
@@ -1282,7 +1418,7 @@ pub fn on_message(msg: &str) {
         }
         "setup-switch" => {
             CANCEL.store(true, Ordering::SeqCst);
-            std::thread::spawn(|| {
+            crate::win::spawn_logged("kiri-setup-switch", || {
                 while BUSY.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -1401,5 +1537,66 @@ mod tests {
         let mut bom = vec![0xFF, 0xFE];
         bom.extend("WSL\0".encode_utf16().flat_map(u16::to_le_bytes));
         assert!(super::wsl_text(&bom).starts_with("WSL"));
+    }
+
+    #[test]
+    fn start_at_login_registry_commands_and_query_parsing() {
+        let exe = std::path::Path::new(r"C:\Users\me\AppData\Local\Kiri\kiri-win.exe");
+        assert_eq!(super::run_reg_value(exe), r#""C:\Users\me\AppData\Local\Kiri\kiri-win.exe" --background"#);
+        assert_eq!(
+            super::run_reg_args("Kiri", true, exe),
+            vec![
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "Kiri",
+                "/t",
+                "REG_SZ",
+                "/d",
+                r#""C:\Users\me\AppData\Local\Kiri\kiri-win.exe" --background"#,
+                "/f",
+            ]
+        );
+        assert_eq!(
+            super::run_reg_args("Kiri", false, exe),
+            vec!["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Kiri", "/f"]
+        );
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    Kiri    REG_SZ    \"C:\\Users\\me\\AppData\\Local\\Kiri\\kiri-win.exe\" --background\r\n\r\n";
+        assert!(super::parse_run_reg_query(true, out, "Kiri"));
+        assert!(!super::parse_run_reg_query(false, out, "Kiri"));
+        assert!(!super::parse_run_reg_query(true, "", "Kiri"));
+
+        let test_val = format!("KiriTest368_{}", std::process::id());
+        let _ = super::set_start_at_login_named(&test_val, false, exe);
+        assert!(!super::start_at_login_named(&test_val));
+        super::set_start_at_login_named(&test_val, true, exe).unwrap();
+        assert!(super::start_at_login_named(&test_val));
+        super::set_start_at_login_named(&test_val, false, exe).unwrap();
+        assert!(!super::start_at_login_named(&test_val));
+    }
+
+    #[test]
+    fn clean_distro_name_strips_utf16_nuls_and_heals_setup_json() {
+        assert_eq!(super::clean_distro_name("k\0i\0r\0i\0"), Some("kiri".to_owned()));
+        assert_eq!(super::clean_distro_name("\u{feff}U\0b\0u\0n\0t\0u\0-24.04\r\0\n\0"), Some("Ubuntu-24.04".to_owned()));
+        assert_eq!(super::clean_distro_name("  Ubuntu  "), Some("Ubuntu".to_owned()));
+        assert_eq!(super::clean_distro_name("\0\0  \r\n\0"), None);
+        assert_eq!(super::clean_distro_name(""), None);
+
+        let tmp = std::env::temp_dir().join(format!("kiri-setup-nul-{}.json", std::process::id()));
+        std::fs::write(&tmp, br#"{"done":true,"linux":"kiri","distro":"k\u0000i\u0000r\u0000i\u0000\r\u0000\n\u0000"}"#).unwrap();
+        let loaded = super::saved_from(&tmp);
+        assert_eq!(loaded.distro.as_deref(), Some("kiri"));
+        assert!(!super::needs_setup(loaded.done, loaded.distro.as_deref(), || Some(vec!["kiri".to_owned()])));
+
+        super::save_to(&tmp, &loaded);
+        let disk = std::fs::read_to_string(&tmp).unwrap();
+        assert!(!disk.contains("\\u0000") && !disk.contains('\0'), "{disk}");
+        assert!(disk.contains(r#""distro": "kiri""#), "{disk}");
+
+        std::fs::write(&tmp, br#"{"done":true,"distro":"\u0000 \u0000"}"#).unwrap();
+        let empty = super::saved_from(&tmp);
+        assert_eq!(empty.distro, None);
+        let _ = std::fs::remove_file(&tmp);
     }
 }

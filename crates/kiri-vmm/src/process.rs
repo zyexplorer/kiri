@@ -121,6 +121,15 @@ impl Vm {
         // Made private in one step; an existing entry (a planted folder or
         // link) fails it rather than being used.
         std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)?;
+        if let Some(port) = cfg
+            .cmdline
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("kiri.mirror_port="))
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|&p| p > 0)
+        {
+            let _ = std::fs::write(dir.join("mirror-port"), format!("{port}\n"));
+        }
         let (sender, events) = mpsc::channel();
         // The agent's first dial: the host's control connection.
         let control = UnixListener::bind(dir.join(format!("h{}.sock", cfg.agent_port)))?;
@@ -132,6 +141,11 @@ impl Vm {
         })?;
         let mut cmd = Command::new(&cfg.initrd);
         cmd.env("KIRI_AGENT_DIR", &dir).env_remove("KIRI_SOCKET");
+        if let Some(data) = &cfg.disk {
+            cmd.env("KIRI_AGENT_DATA", data);
+        } else {
+            cmd.env_remove("KIRI_AGENT_DATA");
+        }
         if let Some(fd) = cfg.console {
             cmd.stderr(std::process::Stdio::from(fd.try_clone()?)).stdout(std::process::Stdio::from(fd));
         } else {

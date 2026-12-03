@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use kiri_proto::{HEADER, Hello, LayerBegin, Msg, Stream};
 use kiri_vmm::{Config, Event, Vm};
 
+pub mod disk;
+
 /// The virtiofs tag the guest mounts the Mac's folders under: `/mnt/mac`.
 pub const MAC_TAG: &str = "kiri-mac";
 
@@ -68,6 +70,15 @@ pub struct BootOptions {
     pub memory_mib: Option<u64>,
     /// The VM's CPUs; 2 if not set.
     pub cpus: Option<usize>,
+    /// The VM's persistent data disk size in GiB (`vm.json`'s `disk_gb`);
+    /// `KIRI_DISK_GB` overrides this when set.
+    pub disk_gb: Option<u64>,
+    /// Whether to attach `VZNATNetworkDeviceAttachment` (`InternetSharing`) on
+    /// macOS (`None` reads `KIRI_SHARED_NAT` / `vm.json`'s `shared_nat`).
+    pub shared_nat: Option<bool>,
+    /// The swap file the guest keeps on the data disk, in MiB; 0 removes
+    /// it, and `None` leaves it as it is.
+    pub swap_mib: Option<u64>,
 }
 
 fn console_output(opts: &BootOptions) -> io::Result<Option<OwnedFd>> {
@@ -147,10 +158,10 @@ impl Guest {
             memory_mib: 0,
             kernel: PathBuf::new(),
             initrd: agent_binary(),
-            cmdline: String::new(),
+            cmdline: crate::daemon::mirror::port().map(|p| format!("kiri.mirror_port={p}")).unwrap_or_default(),
             console: console_output(opts)?,
             agent_port: kiri_proto::HOST_PORT,
-            disk: None,
+            disk: if opts.data_disk { linux_agent_data()? } else { None },
             share: None,
             rosetta_tag: None,
             nat_mac: None,
@@ -173,6 +184,11 @@ impl Guest {
             // Keep warnings and oopses even in release builds.
             cmdline.push_str(" quiet loglevel=4");
         }
+        // How much swap the agent keeps on the data disk (#326).
+        if let Some(mib) = opts.swap_mib.filter(|_| opts.data_disk) {
+            cmdline.push_str(&format!(" kiri.swap={mib}"));
+        }
+        let shared_nat = opts.shared_nat.unwrap_or_else(crate::daemon::engine::shared_nat);
         let cfg = Config {
             cpus: opts.cpus.unwrap_or(2),
             memory_mib: opts.memory_mib.unwrap_or(1024),
@@ -181,8 +197,8 @@ impl Guest {
             cmdline,
             console: console_output(opts)?,
             agent_port: kiri_proto::HOST_PORT,
-            disk: if opts.data_disk { Some(data_disk(&dir)?) } else { None },
-            nat_mac: if opts.data_disk { Some(mac_address()?) } else { None },
+            disk: if opts.data_disk { Some(data_disk(&dir, opts.disk_gb)?) } else { None },
+            nat_mac: if opts.data_disk && shared_nat { Some(mac_address()?) } else { None },
             // The Mac's folders a bind mount may name: /mnt/mac in the guest.
             share: opts.data_disk.then(mac_share),
             rosetta_tag: opts.data_disk.then(|| "rosetta".to_owned()),
@@ -225,13 +241,7 @@ impl Guest {
         };
         // The agent comes from the same install, so another version means the
         // files changed under a running Kiri: stop rather than misread it.
-        if guest.hello.protocol != kiri_proto::PROTOCOL {
-            return Err(io::Error::other(format!(
-                "the VM agent speaks protocol {}, this Kiri speaks {}: quit Kiri and open it again",
-                guest.hello.protocol,
-                kiri_proto::PROTOCOL
-            )));
-        }
+        kiri_proto::check_protocol(guest.hello.protocol).map_err(|e| io::Error::other(e.to_string()))?;
         guest.timings.agent_ready = t0.elapsed();
         // The guest has no real-time clock source of its own.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -264,20 +274,22 @@ impl Guest {
         })
     }
 
-    pub fn has_layer(&mut self, digest: &str) -> io::Result<bool> {
+    pub fn has_layer(&mut self, digest: &str, expected_diff_id: &str) -> io::Result<bool> {
         self.send(Msg::LayerQuery(digest))?;
         match self.read()? {
-            Msg::LayerStatus(have) => Ok(have),
+            Msg::LayerStatus { present, diff_id } => {
+                Ok(present && !diff_id.is_empty() && (expected_diff_id.is_empty() || diff_id == expected_diff_id))
+            }
             other => Err(unexpected("LayerStatus", &other)),
         }
     }
 
-    /// Streams a compressed layer blob to the guest, which unpacks it.
-    /// Returns the unpacked size.
-    pub fn send_layer(&mut self, digest: &str, media_type: &str, blob: &std::path::Path) -> io::Result<u64> {
+    /// Streams a compressed layer blob to the guest, which unpacks it and
+    /// verifies its unpacked `diff_id`. Returns the unpacked size.
+    pub fn send_layer(&mut self, digest: &str, expected_diff_id: &str, blob: &std::path::Path) -> io::Result<u64> {
         let mut file = File::open(blob)?;
         let size = file.metadata()?.len();
-        self.send(Msg::LayerBegin(LayerBegin { digest, media_type, size }))?;
+        self.send(Msg::LayerBegin(LayerBegin { digest, size }))?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut left = size;
         while left > 0 {
@@ -290,7 +302,15 @@ impl Guest {
             left -= n as u64;
         }
         match self.read()? {
-            Msg::LayerStored(s) => Ok(s.unpacked_bytes),
+            Msg::LayerStored(s) => {
+                if !expected_diff_id.is_empty() && s.diff_id != expected_diff_id {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("layer {digest} unpacked to {} in guest, expected {expected_diff_id}", s.diff_id),
+                    ));
+                }
+                Ok(s.unpacked_bytes)
+            }
             Msg::Error(e) => Err(io::Error::other(e.to_owned())),
             other => Err(unexpected("LayerStored", &other)),
         }
@@ -376,19 +396,75 @@ fn unexpected(wanted: &str, got: &Msg<'_>) -> io::Error {
     io::Error::other(format!("expected {wanted}, got {got:?}"))
 }
 
+/// The agent's data folder on a Linux host when Settings → Storage moved it
+/// off the default location: `<root>/agent`, which `kiri-init` bind-mounts
+/// onto `/var/lib/kiri`. None when using the default folder or `KIRI_DATA_DIR`.
+#[cfg(target_os = "linux")]
+fn linux_agent_data() -> io::Result<Option<PathBuf>> {
+    if std::env::var_os("KIRI_DATA_DIR").is_some() {
+        return Ok(None);
+    }
+    let root = kiri_image::Store::default_root()?;
+    let default = kiri_image::Store::os_default_root()?;
+    Ok((root != default).then(|| root.join("agent")))
+}
+
+/// Resolves the Linux guest agent (`kiri-init`): `KIRI_AGENT` override first,
+/// then `kiri-init` beside the canonicalized `kiri` executable (e.g. inside
+/// `/nix/store/.../bin`), then beside the raw executable path, then NixOS and
+/// standard FHS system locations.
+#[cfg(any(target_os = "linux", test))]
+fn resolve_agent_binary(
+    kiri_agent: Option<&std::ffi::OsStr>,
+    current_exe: Option<&std::path::Path>,
+    system_candidates: &[&std::path::Path],
+) -> PathBuf {
+    if let Some(p) = kiri_agent.filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let canon = current_exe.and_then(|e| e.canonicalize().ok());
+    let mut exe_candidates = Vec::new();
+    for exe in [canon.as_deref(), current_exe].into_iter().flatten() {
+        if let Some(dir) = exe.parent() {
+            exe_candidates.push(dir.join("kiri-init"));
+            exe_candidates.push(dir.join("../libexec/kiri/kiri-init"));
+        }
+    }
+    for cand in &exe_candidates {
+        if cand.is_file() {
+            return cand.clone();
+        }
+    }
+    for sys in system_candidates {
+        if sys.is_file() {
+            return (*sys).to_path_buf();
+        }
+    }
+    exe_candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("kiri-init"))
+}
+
 /// The agent on a Linux host: `KIRI_AGENT`, else `kiri-init` beside `kiri`.
 #[cfg(target_os = "linux")]
 fn agent_binary() -> PathBuf {
-    if let Some(p) = std::env::var_os("KIRI_AGENT") {
-        return PathBuf::from(p);
-    }
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("kiri-init"))).unwrap_or_else(|| PathBuf::from("kiri-init"))
+    resolve_agent_binary(
+        std::env::var_os("KIRI_AGENT").as_deref(),
+        std::env::current_exe().ok().as_deref(),
+        &[
+            std::path::Path::new("/run/current-system/sw/bin/kiri-init"),
+            std::path::Path::new("/usr/local/bin/kiri-init"),
+            std::path::Path::new("/usr/bin/kiri-init"),
+        ],
+    )
 }
 
 #[cfg(target_os = "macos")]
 /// The guest's data disk, copied from the empty template on first use. On
 /// APFS the copy is a clone: instant, and it takes no space until written.
-fn data_disk(guest_dir: &std::path::Path) -> io::Result<PathBuf> {
+fn data_disk(guest_dir: &std::path::Path, configured_gb: Option<u64>) -> io::Result<PathBuf> {
+    let requested = disk::requested_size(configured_gb)?;
     let vm = kiri_image::Store::default_root()?.join("vm");
     std::fs::create_dir_all(&vm)?;
     let disk = vm.join("data.img");
@@ -416,6 +492,7 @@ fn data_disk(guest_dir: &std::path::Path) -> io::Result<PathBuf> {
         }
         std::fs::rename(tmp, &disk)?;
     }
+    disk::wait_unlocked_and_grow(&disk, requested, disk::DEFAULT_LOCK_TIMEOUT)?;
     Ok(disk)
 }
 
@@ -524,5 +601,45 @@ mod tests {
     fn an_unwritable_console_log_does_not_stop_the_boot() {
         let opts = super::BootOptions { console_log: Some("/dev/null/guest-console.log".into()), ..Default::default() };
         assert!(super::console_output(&opts).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_binary_prefers_canonical_sibling_kiri_init_before_nixos_and_fhs_paths() {
+        let root = std::env::temp_dir().join(format!("kiri-agent-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store_bin = root.join("nix/store/abc-kiri-0.3.0/bin");
+        let profile_bin = root.join("profile/bin");
+        let nixos_sw = root.join("run/current-system/sw/bin/kiri-init");
+        let usr_bin = root.join("usr/bin/kiri-init");
+        std::fs::create_dir_all(&store_bin).unwrap();
+        std::fs::create_dir_all(&profile_bin).unwrap();
+        std::fs::create_dir_all(nixos_sw.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(usr_bin.parent().unwrap()).unwrap();
+
+        let store_kiri = store_bin.join("kiri");
+        let store_init = store_bin.join("kiri-init");
+        std::fs::write(&store_kiri, "#!/bin/sh\n").unwrap();
+        std::fs::write(&store_init, "#!/bin/sh\n").unwrap();
+        std::fs::write(&nixos_sw, "#!/bin/sh\n").unwrap();
+        std::fs::write(&usr_bin, "#!/bin/sh\n").unwrap();
+        let linked_kiri = profile_bin.join("kiri");
+        std::os::unix::fs::symlink(&store_kiri, &linked_kiri).unwrap();
+
+        // 1. Canonicalized sibling (`.../nix/store/.../bin/kiri-init`) wins over `/run/current-system` and `/usr/bin`.
+        let got = super::resolve_agent_binary(None, Some(&linked_kiri), &[&nixos_sw, &usr_bin]);
+        assert_eq!(got, store_init.canonicalize().unwrap());
+
+        // 2. Explicit `KIRI_AGENT` wins over everything.
+        assert_eq!(
+            super::resolve_agent_binary(Some(std::ffi::OsStr::new("/custom/kiri-init")), Some(&linked_kiri), &[&nixos_sw, &usr_bin]),
+            PathBuf::from("/custom/kiri-init"),
+        );
+
+        // 3. When no sibling exists, `/run/current-system/sw/bin/kiri-init` wins before `/usr/bin/kiri-init`.
+        std::fs::remove_file(&store_init).unwrap();
+        assert_eq!(super::resolve_agent_binary(None, Some(&linked_kiri), &[&nixos_sw, &usr_bin]), nixos_sw);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

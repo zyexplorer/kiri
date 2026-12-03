@@ -8,7 +8,7 @@
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -57,6 +57,7 @@ pub(crate) enum Cmd {
     /// Start, except that an engine the person stopped stays stopped.
     Launch,
     Stop,
+    ExternalStop(u64),
     Refresh,
     Pull(String),
     RemoveImage(String),
@@ -166,12 +167,51 @@ pub fn start(e: Env) {
     *ENV.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
     let (tx, rx) = mpsc::channel();
     *TX.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx.clone());
-    let _ = std::thread::Builder::new().name("kiri-engine".into()).spawn(move || engine(&rx, tx));
+    crate::win::spawn_logged("kiri-engine", move || engine(&rx, tx));
 }
 
 /// Delivers one JSON event to the page. Callable from any thread.
 pub fn emit(json: String) {
-    Handle.eval(format!("window.kiri && kiri.on({json})"));
+    if !crate::app::accepts_eval() {
+        return;
+    }
+    let key = crate::ui_queue::coalesce_key_for_json(&json);
+    Handle.eval_coalesced(key, format!("window.kiri && kiri.on({json})"));
+}
+
+/// Delivers a replaceable state snapshot (`lists`, `vm`, `state`, …) under an
+/// explicit coalescing slot key so stalled UI threads hold at most one copy.
+pub fn emit_coalesced(key: &'static str, json: String) {
+    if !crate::app::accepts_eval() {
+        return;
+    }
+    Handle.eval_coalesced(Some(key), format!("window.kiri && kiri.on({json})"));
+}
+
+/// The window let go of its page (app.rs, Ui::close or ProcessFailed): the
+/// terminals, the log and the live figures it followed end with it, as when
+/// Linux's window closes. The page asks for what it needs again when it loads.
+pub fn page_gone() {
+    crate::term::handle("closeall", "", &Value::Null, emit);
+    crate::detail::stop_logs();
+    crate::detail::stop_stats();
+    crate::k8s::stop_logs();
+}
+
+/// The window was hidden to the tray (`SW_HIDE`): pause live log and stats
+/// streams so background pipe/WebView IPC rests at zero until shown again.
+pub fn window_hidden() {
+    crate::detail::pause_streams();
+    crate::k8s::pause_logs();
+}
+
+/// The window was shown again from the tray: refresh lists/state and resume
+/// any paused container or pod log/stats stream.
+pub fn window_shown() {
+    send(Cmd::Refresh);
+    spawn_docker_state(true);
+    crate::detail::resume_streams();
+    crate::k8s::resume_logs();
 }
 
 pub fn notice(kind: &str, text: &str) -> String {
@@ -187,11 +227,84 @@ fn state(name: &str, error: Option<&str>) -> String {
     .to_string()
 }
 
+/// Terminates Kiri's dedicated WSL distro (`kiri`) so `vmmemWSL` releases RAM
+/// when no other WSL distro is running. Never terminates a shared user distro
+/// (e.g. Ubuntu), which would kill unrelated WSL shells.
+fn terminate_kiri_distro() {
+    if let Some(d) = crate::refuse::terminate_target(distro().as_deref(), crate::setup::KIRI_DISTRO) {
+        crate::serve::log(&format!("engine: terminating WSL distro {d}"));
+        let mut cmd = crate::win::tool("wsl.exe");
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+        if let Err(e) = crate::update::output_within(cmd.args(["--terminate", d]), crate::update::WSL_LIMIT) {
+            crate::serve::log(&format!("engine: wsl --terminate {d} failed: {e}"));
+        }
+    }
+}
+
+/// Emits stopped UI state and updates the tray menu directly without touching WSL.
+/// When `zero_vm` is true (on an explicit Stop transition from `"stopping"`),
+/// also emits a zeroed `vm` panel before `"stopped"` so counters clear immediately.
+fn emit_stopped(zero_vm: bool) {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    *STORAGE_RO_SHOWN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    if crate::app::is_visible() {
+        if zero_vm {
+            emit_coalesced(
+                "vm",
+                json!({
+                    "type": "vm",
+                    "awake": false,
+                    "target_mib": 0,
+                    "ceiling_mib": 0,
+                    "used_mib": 0,
+                    "running": 0,
+                    "cpus": 0,
+                    "daemon_kib": 0,
+                })
+                .to_string(),
+            );
+        }
+        emit_coalesced("state", state("stopped", None));
+    }
+    Handle.set_menu(Menu { vm: "Stopped".into(), running: Vec::new() });
+}
+
+/// Called after an external `POST /kiri/wake` (for example `kiri start` from
+/// the CLI) wakes Kiri through the named pipe while `kiri-win` was stopped.
+pub(crate) fn on_external_wake() {
+    crate::relay::renew();
+    crate::win::spawn_logged("kiri-wake-roots", || send_windows_roots(true));
+    crate::win::spawn_logged("kiri-wake-proxy", send_windows_proxy);
+    crate::win::spawn_logged("kiri-wake-catchup", crate::update::catch_up_engine);
+    crate::wslconfig::sync_wsl_integration_soon();
+    crate::watch::notify_containers_changed();
+    crate::ports::notify();
+    send(Cmd::Refresh);
+}
+
+/// Called after an external `POST /kiri/stop` (`kiri engine stop`) stops the
+/// WSL daemon through the named pipe: tears down bridges/relays immediately if
+/// `seq` has not already been superseded by a subsequent `POST /kiri/wake`
+/// (such as during `kiri engine restart`), then asks the engine thread to
+/// finish stopping shares, WSL, and the UI (#983, #1049).
+pub(crate) fn on_external_stop(seq: u64) {
+    if !crate::serve::is_stop_seq_current(seq) {
+        return;
+    }
+    crate::serve::stop_bridge();
+    crate::relay::stop();
+    send(Cmd::ExternalStop(seq));
+}
+
 fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
     watch(tx);
-    // Windows' proxy for the daemon, now and every minute.
-    std::thread::spawn(|| loop {
-        send_windows_proxy();
+    // Windows' proxy and root certificates for the daemon, now and every
+    // minute.
+    crate::win::spawn_logged("kiri-host-sync", || loop {
+        if !crate::serve::is_stopped() {
+            send_windows_proxy();
+            send_windows_roots(false);
+        }
         std::thread::sleep(Duration::from_secs(60));
     });
     let mut pending: Option<Cmd> = None;
@@ -204,19 +317,41 @@ fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
             Ok(Cmd::Start) => bring_up(false),
             Ok(Cmd::Launch) => bring_up(true),
             // Stop means off: every container stopped, the engine off until
-            // Start (nothing wakes it meanwhile), and this window's shares closed.
+            // Start (nothing wakes it meanwhile), this window's shares closed,
+            // and Kiri's dedicated WSL distro terminated so vmmemWSL frees RAM.
             Ok(Cmd::Stop) => {
                 emit(state("stopping", None));
                 sharing::close_all();
-                let stopped = match expect_ok(client::request("POST", "/kiri/stop", None)) {
-                    // An engine older than Stop: its sleep.
-                    Err(e) if e.to_string().contains("404") => expect_ok(client::request("POST", "/kiri/sleep", None)),
-                    r => r,
-                };
-                if let Err(e) = stopped {
-                    emit(notice("error", &e.to_string()));
+                if !crate::serve::is_stopped() {
+                    let stopped = match expect_ok(client::request("POST", "/kiri/stop", None)) {
+                        // An engine older than Stop: its sleep.
+                        Err(e) if e.to_string().contains("404") => expect_ok(client::request("POST", "/kiri/sleep", None)),
+                        r => r,
+                    };
+                    if let Err(e) = stopped {
+                        emit(notice("error", &e.to_string()));
+                    }
                 }
-                refresh();
+                crate::serve::set_stopped(true);
+                crate::serve::stop_bridge();
+                crate::relay::stop();
+                crate::ports::notify();
+                crate::watch::notify_containers_changed();
+                terminate_kiri_distro();
+                emit_stopped(true);
+            }
+            Ok(Cmd::ExternalStop(seq)) => {
+                if !crate::serve::is_stop_seq_current(seq) {
+                    continue;
+                }
+                sharing::close_all();
+                if !crate::serve::is_stop_seq_current(seq) {
+                    continue;
+                }
+                crate::ports::notify();
+                crate::watch::notify_containers_changed();
+                terminate_kiri_distro();
+                emit_stopped(true);
             }
             Ok(Cmd::Refresh) => {
                 // Events come in bursts (create, start, …): one refresh per
@@ -234,64 +369,108 @@ fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
                 refresh();
             }
             Ok(Cmd::Pull(name)) => pull(name),
-            Ok(Cmd::Run(a)) => {
-                // The page shows Starting… until this says how it went.
-                // Name/port conflicts stay on the Run popover (`message`);
-                // other failures toast from the page when no popover is open.
-                let name = a.image.clone();
-                let result = run_image(&a);
-                let message = result.as_ref().err().map(std::string::ToString::to_string);
-                emit(json!({"type": "ran", "name": name, "error": message.is_some(), "message": message}).to_string());
-            }
-            Ok(Cmd::RemoveImage(name)) => match client::request("DELETE", &format!("/images/{}", path_escape(&name)), None) {
-                Ok(r) if r.ok() => {
-                    // Only untagged when another name still points at it: nothing freed.
-                    let deleted = r.json().as_array().is_some_and(|a| a.iter().any(|v| v.get("Deleted").is_some()));
-                    emit(json!({"type": "removed", "name": name, "deleted": deleted}).to_string());
+            Ok(Cmd::Run(name, env)) => {
+                let name_err = name.clone();
+                if !crate::win::spawn_logged("kiri-run-image", move || {
+                    // The page shows Starting… until this says how it went.
+                    // Name/port conflicts stay on the Run popover (`message`);
+                    // other failures toast from the page when no popover is open.
+                    let result = run_image(&name, &env);
+                    let message = result.as_ref().err().map(std::string::ToString::to_string);
+                    emit(json!({"type": "ran", "name": name, "error": result.is_err(), "message": message}).to_string());
+                    act(result);
+                }) {
+                    emit(json!({"type": "ran", "name": name_err, "error": true}).to_string());
                 }
-                Ok(r) => emit(notice("error", &r.error())),
-                Err(e) => emit(notice("error", &e.to_string())),
-            },
+            }
+            Ok(Cmd::RemoveImage(name)) => {
+                crate::win::spawn_logged("kiri-rm-image", move || {
+                    match client::request("DELETE", &format!("/images/{}", path_escape(&name)), None) {
+                        Ok(r) if r.ok() => {
+                            // Only untagged when another name still points at it: nothing freed.
+                            let deleted = r.json().as_array().is_some_and(|a| a.iter().any(|v| v.get("Deleted").is_some()));
+                            emit(json!({"type": "removed", "name": name, "deleted": deleted}).to_string());
+                        }
+                        Ok(r) => emit(notice("error", &r.error())),
+                        Err(e) => emit(notice("error", &e.to_string())),
+                    }
+                    send(Cmd::Refresh);
+                });
+            }
             Ok(Cmd::Container { action, id }) => {
                 let (method, path) = match action.as_str() {
                     "remove" => ("DELETE", format!("/containers/{id}?force=1&v=1")),
                     a @ ("start" | "stop" | "restart" | "pause" | "unpause") => ("POST", format!("/containers/{id}/{a}")),
                     _ => continue,
                 };
-                let result = expect_done(client::request(method, &path, None));
-                // Refused to start (a port taken): the container's page says why.
-                if let (Err(e), "start") = (&result, action.as_str()) {
-                    emit(json!({"type": "startfailed", "id": id, "error": e.to_string()}).to_string());
-                }
-                act(result);
+                crate::win::spawn_logged("kiri-container", move || {
+                    let result = expect_done(&action, client::request(method, &path, None));
+                    // Refused to start (a port taken): the container's page says why.
+                    if let (Err(e), "start") = (&result, action.as_str()) {
+                        emit(json!({"type": "startfailed", "id": id, "error": e.to_string()}).to_string());
+                    }
+                    act(result);
+                });
             }
-            Ok(Cmd::RemoveVolume(name)) => act(expect_ok(client::request("DELETE", &format!("/volumes/{}", path_escape(&name)), None))),
-            Ok(Cmd::RemoveNetwork(id)) => act(expect_ok(client::request("DELETE", &format!("/networks/{id}"), None))),
-            Ok(Cmd::Ports { id, ports }) => act(set_ports(&id, ports)),
-            Ok(Cmd::Env { id, env }) => act(set_env(&id, env)),
-            Ok(Cmd::About) => about(),
+            Ok(Cmd::RemoveVolume(name)) => {
+                crate::win::spawn_logged("kiri-rm-vol", move || act(expect_ok(client::request("DELETE", &format!("/volumes/{}", path_escape(&name)), None))));
+            }
+            Ok(Cmd::RemoveNetwork(id)) => {
+                crate::win::spawn_logged("kiri-rm-net", move || act(expect_ok(client::request("DELETE", &format!("/networks/{id}"), None))));
+            }
+            Ok(Cmd::Ports { id, ports }) => {
+                crate::win::spawn_logged("kiri-set-ports", move || act(set_ports(&id, ports)));
+            }
+            Ok(Cmd::Env { id, env }) => {
+                crate::win::spawn_logged("kiri-set-env", move || act(set_env(&id, env)));
+            }
+            Ok(Cmd::About) => {
+                crate::win::spawn_logged("kiri-about", about);
+            }
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
-                vm_panel();
-                if LISTED.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= LIST_EVERY {
-                    refresh();
+                maybe_heal_external_cli_plugins();
+                if crate::app::is_visible() {
+                    emit_docker_state_if_changed();
+                }
+                if !crate::serve::is_stopped() {
+                    vm_panel();
+                    if crate::app::is_visible() && LISTED.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= LIST_EVERY {
+                        refresh();
+                    }
                 }
             }
         }
     }
 }
 
-/// Follows the daemon's event stream on its own thread; each event asks
-/// the engine for a refresh. Reconnects when the daemon comes back.
+/// Whether an engine `/events` line can alter container, image, volume or
+/// network state (`exec_*` lifecycle events never do).
+fn event_changes_state(ev: &serde_json::Value) -> bool {
+    !ev["Action"].as_str().is_some_and(|a| a.starts_with("exec_"))
+}
+
+/// Follows the daemon's event stream on its own thread; each state-changing
+/// event asks the engine for a refresh. Reconnects when the daemon comes back.
 fn watch(tx: Sender<Cmd>) {
-    let _ = std::thread::Builder::new().name("kiri-ui-events".into()).spawn(move || loop {
-        if client::alive_quick() {
+    crate::win::spawn_logged("kiri-ui-events", move || loop {
+        if !crate::serve::is_stopped() && client::alive_quick() {
             if tx.send(Cmd::Refresh).is_err() {
                 return;
             }
             // A Kubernetes node already running gets its kubectl context.
             crate::k8s::sync_soon();
-            let _ = client::events(|_| tx.send(Cmd::Refresh).is_ok());
+            crate::watch::notify_containers_changed();
+            crate::ports::notify();
+            crate::wslconfig::sync_wsl_integration_soon();
+            let _ = client::events(|ev| {
+                if !event_changes_state(&ev) {
+                    return true;
+                }
+                crate::watch::notify_containers_changed();
+                crate::ports::notify();
+                tx.send(Cmd::Refresh).is_ok()
+            });
         }
         std::thread::sleep(Duration::from_secs(1));
     });
@@ -303,11 +482,16 @@ pub fn expect_ok(r: io::Result<client::Response>) -> io::Result<()> {
 }
 
 /// A container action's answer, as on the Mac and Linux: Docker's 304 is
-/// "already so" (Stop on a stopped container, Start on a running one), so
-/// done, not an empty red toast.
-fn expect_done(r: io::Result<client::Response>) -> io::Result<()> {
+/// "already so" (Stop on a stopped container, Start on a running one), and
+/// 404 on Stop or Remove means an auto-removed (`--rm`) container already
+/// exited and vanished before the click arrived (#590).
+fn expect_done(action: &str, r: io::Result<client::Response>) -> io::Result<()> {
     let r = r?;
-    if r.ok() || r.status == 304 { Ok(()) } else { Err(io::Error::other(r.error())) }
+    if r.ok() || r.status == 304 || (r.status == 404 && matches!(action, "stop" | "remove")) {
+        Ok(())
+    } else {
+        Err(io::Error::other(r.error()))
+    }
 }
 
 fn act(result: io::Result<()>) {
@@ -353,6 +537,13 @@ fn export_image_tar(name: &str, dest: &Path) -> io::Result<()> {
 /// Before, the hidden launch at login, and the window opening before the
 /// daemon was up, sent Start and so undid it (#394).
 fn bring_up(launch: bool) {
+    if launch && crate::serve::is_stopped() {
+        emit_stopped(false);
+        return;
+    }
+    if !launch {
+        crate::serve::set_stopped(false);
+    }
     // Up and stopped already: nothing to bring up, and no "booting" shown.
     if launch && client::alive_quick() && stopped() == Some(true) {
         return refresh();
@@ -363,9 +554,14 @@ fn bring_up(launch: bool) {
     let woken = ensure_daemon().and_then(|()| if wakes(launch, stopped()) { wake().map(|()| true) } else { Ok(false) });
     match woken {
         Ok(woken) => {
+            // Before the first pull, not up to a minute after.
+            crate::win::spawn_logged("kiri-boot-roots", || send_windows_roots(true));
             if woken {
-                std::thread::spawn(ensure_builder);
+                crate::win::spawn_logged("kiri-builder", ensure_builder);
+                crate::win::spawn_logged("kiri-boot-proxy", send_windows_proxy);
             }
+            crate::watch::notify_containers_changed();
+            crate::ports::notify();
             refresh();
         }
         Err(e) => emit(state("stopped", Some(&e.to_string()))),
@@ -384,7 +580,7 @@ fn wakes(launch: bool, stopped: Option<bool>) -> bool {
 /// Whether Kiri was stopped (Stop in the window or the tray): then it stays
 /// off until Start. None when the engine's /info did not answer.
 fn stopped() -> Option<bool> {
-    client::get("/info").ok().map(|i| i["KiriStopped"] == true)
+    client::get_background("/info").ok().map(|i| i["KiriStopped"] == true)
 }
 
 /// The daemon's wake; a Linux host has no VM to wake, which is fine.
@@ -403,12 +599,36 @@ pub(crate) fn ensure_daemon() -> io::Result<()> {
     if !client::alive() {
         start_daemon()?;
     }
-    std::thread::spawn(crate::update::catch_up_engine);
+    crate::relay::ensure_started();
+    crate::win::spawn_logged("kiri-catchup", crate::update::catch_up_engine);
+    crate::wslconfig::sync_wsl_integration_soon();
     Ok(())
+}
+
+/// Checks `/proc/mounts` inside `distro` for a read-only `/` or `/var/lib/kiri`
+/// (`ro` or ext4 `emergency_ro`, #768) and formats recovery steps naming the
+/// configured `ext4.vhdx` path.
+pub(crate) fn probe_wsl_readonly(distro: Option<&str>) -> Option<String> {
+    let mut cmd = crate::win::tool("wsl.exe");
+    if let Some(d) = distro {
+        cmd.args(["-d", d]);
+    }
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    let out = crate::update::output_within(cmd.args(["-u", "root", "-e", "cat", "/proc/mounts"]), Duration::from_secs(10)).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = crate::wslsync::wsl_text(&out.stdout);
+    let kind = crate::wslsync::parse_wsl_readonly_mounts(&text)?;
+    Some(crate::wslsync::wsl_readonly_message(kind, Some(&crate::storage::current_vhdx())))
 }
 
 /// Starts the daemon in WSL, this app's engine copied in first.
 fn start_daemon() -> io::Result<()> {
+    if let Some(missing) = crate::storage::unavailable() {
+        crate::storage::emit_report();
+        return Err(io::Error::other(crate::storage::unavailable_message(&missing)));
+    }
     crate::serve::log("engine: not answering; starting it in WSL");
     // The engine this app installed, not one an update left behind.
     match crate::update::sync_engine() {
@@ -428,33 +648,45 @@ fn start_daemon() -> io::Result<()> {
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     // Each killed after WSL_LIMIT: a wsl.exe right after Windows wakes can hang.
     let started = crate::update::output_within(cmd.args(["-u", "root", "--", "systemctl", "start", "kiri"]), crate::update::WSL_LIMIT);
+    let mut fatal_exit = false;
+    let mut start_err = None;
     if !started.is_ok_and(|o| o.status.success()) {
         let mut cmd = crate::win::tool("wsl.exe");
         if let Some(d) = &distro {
             cmd.args(["-d", d]);
         }
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-        let _ = crate::update::output_within(cmd.args(["-u", "root", "--", "/usr/local/bin/kiri-start"]), crate::update::WSL_LIMIT);
-    }
-    for _ in 0..100 {
-        if client::alive() {
-            // Dev / partial installs often never sync a new Linux engine that
-            // would call ensure_defaults. Seed the three CN Hub mirrors from
-            // Windows when daemon.json is missing, then POST so the running
-            // daemon reloads without a full restart.
-            if let Some(d) = distro.as_deref() {
-                match crate::setup::ensure_hub_mirror_file(d) {
-                    Ok(true) => {
-                        crate::serve::log("engine: seeded default Hub registry mirrors");
-                        let _ = client::request("POST", "/kiri/daemon", Some(&crate::setup::hub_mirror_settings()));
-                    }
-                    Ok(false) => {}
-                    Err(e) => crate::serve::log(&format!("engine: could not seed Hub mirrors ({e})")),
-                }
-            }
-            return Ok(());
+        if let Ok(out) = crate::update::output_within(cmd.args(["-u", "root", "--", "/usr/local/bin/kiri-start"]), crate::update::WSL_LIMIT)
+            && !out.status.success()
+        {
+            fatal_exit = out.status.code() == Some(2);
+            start_err = crate::wslsync::wsl_text(&out.stderr).lines().map(str::trim).rfind(|l| !l.is_empty()).map(str::to_owned);
         }
-        std::thread::sleep(Duration::from_millis(100));
+    }
+    let wait = if fatal_exit { Duration::from_millis(200) } else { Duration::from_secs(10) };
+    if client::wait_alive(wait, Duration::from_millis(100)) {
+        // Dev / partial installs often never sync a new Linux engine that
+        // would call ensure_defaults. Seed the three CN Hub mirrors from
+        // Windows when daemon.json is missing, then POST so the running
+        // daemon reloads without a full restart.
+        if let Some(d) = distro.as_deref() {
+            match crate::setup::ensure_hub_mirror_file(d) {
+                Ok(true) => {
+                    crate::serve::log("engine: seeded default Hub registry mirrors");
+                    let _ = client::request("POST", "/kiri/daemon", Some(&crate::setup::hub_mirror_settings()));
+                }
+                Ok(false) => {}
+                Err(e) => crate::serve::log(&format!("engine: could not seed Hub mirrors ({e})")),
+            }
+        }
+        return Ok(());
+    }
+    if let Some(ro_msg) = probe_wsl_readonly(distro.as_deref()) {
+        crate::serve::log(&format!("engine: {ro_msg}"));
+        return Err(io::Error::other(ro_msg));
+    }
+    if let Some(err) = start_err {
+        return Err(io::Error::other(format!("Kiri's engine did not start in WSL: {err}")));
     }
     Err(io::Error::other("Kiri's engine did not start in WSL: run contrib\\windows\\kiri.ps1 to install it"))
 }
@@ -492,9 +724,34 @@ fn ensure_builder() {
     }
 }
 
-/// Sends the page every list, from the daemon.
+/// Sends the page every list, from the daemon (or updates only the tray's
+/// running-container list when the window is hidden).
 fn refresh() {
     *LISTED.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+    if crate::serve::is_stopped() {
+        emit_stopped(false);
+        return;
+    }
+    if !crate::app::is_visible() {
+        match client::get_quick("/containers/json") {
+            Ok(containers) => {
+                *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = containers
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|c| {
+                        (
+                            c["Id"].as_str().unwrap_or("").to_owned(),
+                            c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_owned(),
+                        )
+                    })
+                    .collect();
+                vm_panel();
+            }
+            Err(e) => no_answer(&e),
+        }
+        return;
+    }
     let lists = (|| -> io::Result<Value> {
         // Quick: a refresh never holds the engine thread behind a start.
         let containers = client::get_quick("/containers/json?all=1")?;
@@ -522,51 +779,59 @@ fn refresh() {
                 .filter(|c| c["State"] == "running")
                 .map(|c| (c["Id"].as_str().unwrap_or("").to_owned(), c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_owned()))
                 .collect();
-            emit(v.to_string());
+            emit_coalesced("lists", v.to_string());
             vm_panel();
             // Docker Desktop (and others) can flip the default context after
             // setup; clear a stale Switch-to-Kiri strip when it is ours again.
-            emit_status_if_context_changed();
+            emit_docker_state_if_changed();
         }
         Err(e) => no_answer(&e),
     }
 }
 
-fn emit_status_if_context_changed() {
-    static LAST: Mutex<String> = Mutex::new(String::new());
-    let ctx = docker_current_context();
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if *last != ctx {
-        *last = ctx;
-        emit(status_event());
-    }
-}
+static STORAGE_RO_SHOWN: Mutex<Option<String>> = Mutex::new(None);
 
 /// The sidebar's engine panel and the tray menu's state.
 fn vm_panel() {
+    if crate::serve::is_stopped() {
+        return;
+    }
     match client::get_quick("/info") {
         Ok(info) => {
             // A Linux host has no VM to put to sleep: it is always awake.
             let awake = info["KiriVmAwake"].as_bool().unwrap_or(true);
-            let mib = |k: &str| info[k].as_u64().unwrap_or(0) >> 20;
-            let target = if info["KiriMemoryTarget"].is_null() { info["MemTotal"].as_u64().unwrap_or(0) >> 20 } else { mib("KiriMemoryTarget") };
-            let ceiling = if info["KiriMemoryCeiling"].is_null() { info["MemTotal"].as_u64().unwrap_or(0) >> 20 } else { mib("KiriMemoryCeiling") };
-            emit(json!({
-                "type": "vm", "awake": awake, "target_mib": target, "ceiling_mib": ceiling,
-                // Missing from an engine older than the field: 0, not NaN on the page.
-                "used_mib": mib("KiriMemoryUsed"),
-                "running": info["ContainersRunning"], "cpus": info["NCPU"],
-                "daemon_kib": info["KiriAgentMemory"].as_u64().unwrap_or(0) >> 10,
-                // WSL eth0 (or host outbound) IPv4 from /info; empty on older engines.
-                "ip": info["KiriVmIp"].as_str().unwrap_or(""),
-            })
-            .to_string());
             // Stopped (Stop in the window): off until Start, unlike asleep.
             let stopped = info["KiriStopped"] == true;
-            let awake = awake && !stopped;
-            emit(state(if awake { "running" } else if stopped { "stopped" } else { "asleep" }, None));
+            let running_vm = awake && !stopped;
+            if crate::app::is_visible() {
+                let mib = |k: &str| info[k].as_u64().unwrap_or(0) >> 20;
+                let target = if info["KiriMemoryTarget"].is_null() { info["MemTotal"].as_u64().unwrap_or(0) >> 20 } else { mib("KiriMemoryTarget") };
+                let ceiling = if info["KiriMemoryCeiling"].is_null() { info["MemTotal"].as_u64().unwrap_or(0) >> 20 } else { mib("KiriMemoryCeiling") };
+                emit_coalesced(
+                    "vm",
+                    json!({
+                        "type": "vm", "awake": awake, "target_mib": target, "ceiling_mib": ceiling,
+                        // Missing from an engine older than the field: 0, not NaN on the page.
+                        "used_mib": mib("KiriMemoryUsed"),
+                        "running": info["ContainersRunning"], "cpus": info["NCPU"],
+                        "daemon_kib": info["KiriAgentMemory"].as_u64().unwrap_or(0) >> 10,
+                        // WSL eth0 (or host outbound) IPv4 from /info; empty on older engines.
+                        "ip": info["KiriVmIp"].as_str().unwrap_or(""),
+                    })
+                    .to_string(),
+                );
+                emit_coalesced("state", state(if running_vm { "running" } else if stopped { "stopped" } else { "asleep" }, None));
+                let ro = info["KiriStorageReadOnly"].as_str().map(str::to_owned);
+                let mut shown = STORAGE_RO_SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+                if ro.as_deref() != shown.as_deref() {
+                    if let Some(ref msg) = ro {
+                        emit(notice("error", msg));
+                    }
+                    *shown = ro;
+                }
+            }
             let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            Handle.set_menu(Menu { vm: if awake { "Running" } else if stopped { "Stopped" } else { "Asleep" }.into(), running });
+            Handle.set_menu(Menu { vm: if running_vm { "Running" } else if stopped { "Stopped" } else { "Asleep" }.into(), running });
         }
         Err(e) => no_answer(&e),
     }
@@ -581,11 +846,14 @@ fn no_answer(e: &io::Error) {
     match unanswered(e.kind(), SHOWN.load(Ordering::SeqCst)) {
         Some("stopped") => {
             RUNNING.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            *STORAGE_RO_SHOWN.lock().unwrap_or_else(PoisonError::into_inner) = None;
             Handle.set_menu(Menu { vm: "Not running".into(), running: Vec::new() });
-            emit(state("stopped", None));
+            if crate::app::is_visible() {
+                emit_coalesced("state", state("stopped", None));
+            }
         }
-        Some(s) => emit(state(s, None)),
-        None => {}
+        Some(s) if crate::app::is_visible() => emit_coalesced("state", state(s, None)),
+        Some(_) | None => {}
     }
 }
 
@@ -643,7 +911,7 @@ fn cancel_pull(name: &str) {
         return;
     }
     let name = name.to_owned();
-    let _ = std::thread::Builder::new().name("kiri-pull-cancel".into()).spawn(move || {
+    crate::win::spawn_logged("kiri-pull-cancel", move || {
         for _ in 0..600 {
             let closers: Vec<client::Closer> = {
                 let pulls = PULLING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -662,7 +930,8 @@ fn cancel_pull(name: &str) {
 
 /// Pulls through the daemon on its own thread; progress shows as a busy row.
 fn pull(name: String) {
-    let _ = std::thread::Builder::new().name("kiri-pull".into()).spawn(move || {
+    let ref_fallback = name.trim().to_owned();
+    if !crate::win::spawn_logged("kiri-pull", move || {
         let reference = name.trim().to_owned();
         // This pull's entry; dropped when the pull ends, however it ends.
         let mine = PULLING.lock().unwrap_or_else(PoisonError::into_inner).iter_mut().find(|p| p.name == reference && !p.taken).map(|p| {
@@ -768,7 +1037,14 @@ fn pull(name: String) {
             }
             Err(e) => emit(json!({"type": "pull", "state": "done", "name": reference, "error": e.to_string()}).to_string()),
         }
-    });
+    }) {
+        let mut pulls = PULLING.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(pos) = pulls.iter().position(|p| p.name == ref_fallback && !p.taken) {
+            pulls.remove(pos);
+        }
+        drop(pulls);
+        emit(json!({"type": "pull", "state": "done", "name": ref_fallback, "error": "could not start pull thread"}).to_string());
+    }
 }
 
 /// Where a published port answers: `localhost:<port>`, the handy URL, noting
@@ -798,6 +1074,7 @@ fn host_ports(info: &Value, with_inner: bool) -> Vec<String> {
 
 fn set_ports(id: &str, ports: Value) -> io::Result<()> {
     expect_ok(client::request("POST", &format!("/kiri/containers/{id}/ports"), Some(&json!({"ports": ports}))))?;
+    crate::ports::sync_now();
     let now = host_ports(&client::get(&format!("/containers/{id}/json"))?, true);
     emit(notice("ok", &if now.is_empty() { tr("Ports removed") } else { trf("Ports saved: {ports}", &[("ports", &now.join(", "))]) }));
     Ok(())
@@ -1088,48 +1365,168 @@ fn about() {
     );
 }
 
-/// The status bar's left side: this build, and which engine `docker` talks
-/// to by default. Prefer `DOCKER_CONTEXT` / `%USERPROFILE%\.docker\config.json`
-/// (same as the Mac): `docker context show` can fail early in startup and
-/// wrongly made the Switch-to-Kiri strip appear while the context was already
-/// `kiri`. Fall back to the CLI when the file has no `currentContext`.
-fn status_event() -> String {
-    let context = docker_current_context();
-    json!({
-        "type": "status",
-        "version": env!("CARGO_PKG_VERSION"),
-        "share": true,
-        "app": crate::flavor::APP.get(),
-        "ours": crate::flavor::CONTEXT.get(),
-        "context": context,
-    })
-    .to_string()
+fn npipe_host(pipe: &str) -> String {
+    crate::dockerctx::npipe_host(pipe)
 }
 
-fn docker_current_context() -> String {
-    if let Ok(c) = std::env::var("DOCKER_CONTEXT") {
-        let c = c.trim();
-        if !c.is_empty() {
-            return c.to_owned();
-        }
+fn context_meta(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    use sha2::Digest as _;
+    let sum = sha2::Sha256::digest(name.as_bytes());
+    let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+    dir.join("contexts/meta").join(hex)
+}
+
+fn docker_state() -> (String, String) {
+    let endpoint = crate::serve::docker_engine_endpoint();
+    let pipe = crate::client::pipe();
+    let ours = npipe_host(&pipe);
+    let ctx = crate::flavor::CONTEXT.get();
+    let cli = crate::dockerctx::current_cli(ctx, &[&ours], &endpoint);
+    let status = crate::dockerctx::status_event(env!("CARGO_PKG_VERSION"), false, crate::flavor::APP.get(), ctx, &cli).to_string();
+    let sock = crate::dockerctx::sock_event(crate::serve::DOCKER_ENGINE, &endpoint, &ours, false).to_string();
+    (status, sock)
+}
+
+static LAST_DOCKER_STATE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+static LAST_EXTERNAL_PLUGINS: AtomicU8 = AtomicU8::new(u8::MAX);
+
+fn external_plugins_changed(slot: &AtomicU8, now: u8) -> bool {
+    let prev = slot.swap(now, Ordering::AcqRel);
+    prev != u8::MAX && prev != now
+}
+
+fn current_external_plugin_mask() -> u8 {
+    let exe = std::env::current_exe().ok();
+    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    let plugins = crate::dockerctx::find_windows_cli_plugins(exe.as_deref(), local.as_deref());
+    let sys_dirs = crate::dockerctx::windows_system_plugin_dirs();
+    let sys_refs: Vec<&std::path::Path> = sys_dirs.iter().map(std::path::PathBuf::as_path).collect();
+    let desktop = std::env::var_os("ProgramFiles").is_some_and(|p| std::path::Path::new(&p).join(r"Docker\Docker\Docker Desktop.exe").is_file());
+    crate::dockerctx::windows_external_plugin_mask(&sys_refs, plugins.as_deref(), local.as_deref(), desktop)
+}
+
+fn maybe_heal_external_cli_plugins() {
+    if crate::serve::setup_pending() {
+        return;
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-    if let Some(home) = home {
-        let path = std::path::Path::new(&home).join(".docker").join("config.json");
-        if let Ok(bytes) = std::fs::read(&path) {
-            let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-            if let Ok(cfg) = serde_json::from_slice::<Value>(bytes) {
-                if let Some(c) = cfg["currentContext"].as_str().map(str::trim).filter(|c| !c.is_empty()) {
-                    return c.to_owned();
-                }
+    if external_plugins_changed(&LAST_EXTERNAL_PLUGINS, current_external_plugin_mask()) {
+        heal_docker_config(&crate::client::pipe());
+    }
+}
+
+fn emit_docker_state() {
+    let (status, sock) = docker_state();
+    *LAST_DOCKER_STATE.lock().unwrap_or_else(PoisonError::into_inner) = (status.clone(), sock.clone());
+    emit_coalesced("status", status);
+    emit_coalesced("dockersock", sock);
+}
+
+fn emit_docker_state_if_changed() {
+    let (status, sock) = docker_state();
+    let (send_status, send_sock) = {
+        let mut last = LAST_DOCKER_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let ss = if last.0 != status { last.0 = status.clone(); true } else { false };
+        let sd = if last.1 != sock { last.1 = sock.clone(); true } else { false };
+        (ss, sd)
+    };
+    if send_status {
+        emit_coalesced("status", status);
+    }
+    if send_sock {
+        emit_coalesced("dockersock", sock);
+    }
+}
+
+/// Single-flight background query for `docker_state()` so `focus` -> `"dockersock"`
+/// never runs process/filesystem scans on the Win32 UI thread or piles up threads.
+fn spawn_docker_state(force: bool) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static RERUN: AtomicBool = AtomicBool::new(false);
+    static FORCE: AtomicBool = AtomicBool::new(false);
+
+    if force {
+        FORCE.store(true, Ordering::Release);
+    }
+    if BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        RERUN.store(true, Ordering::Release);
+        return;
+    }
+    if !crate::win::spawn_logged("kiri-dockersock", || {
+        struct Guard<'a>(&'a AtomicBool);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
             }
         }
+        let _guard = Guard(&BUSY);
+        loop {
+            RERUN.store(false, Ordering::Release);
+            maybe_heal_external_cli_plugins();
+            if FORCE.swap(false, Ordering::AcqRel) {
+                emit_docker_state();
+            } else {
+                emit_docker_state_if_changed();
+            }
+            if !RERUN.swap(false, Ordering::AcqRel) {
+                break;
+            }
+        }
+    }) {
+        BUSY.store(false, Ordering::Release);
     }
-    docker(&["context", "show"])
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|c| !c.is_empty())
-        .unwrap_or_else(|| "default".into())
+}
+
+/// Ensures Kiri's CLI plugins (when no other engine provides them) and `kiri`
+/// context in `%USERPROFILE%\.docker`, repairing `config.json` if another
+/// engine's uninstaller removed it while leaving other engines' plugins
+/// untouched (#984, #1138).
+pub fn heal_docker_config(pipe: &str) {
+    let bin_dir = crate::setup::dir().join("bin");
+    let _ = crate::dockerctx::ensure_windows_forge_exe(&bin_dir, &bin_dir.join("kiri.exe"));
+    let Some(dir) = crate::dockerctx::docker_dir() else { return };
+    let exe = std::env::current_exe().ok();
+    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    let plugins = crate::dockerctx::find_windows_cli_plugins(exe.as_deref(), local.as_deref());
+    let sys_dirs = crate::dockerctx::windows_system_plugin_dirs();
+    let sys_refs: Vec<&std::path::Path> = sys_dirs.iter().map(std::path::PathBuf::as_path).collect();
+    let desktop = std::env::var_os("ProgramFiles").is_some_and(|p| std::path::Path::new(&p).join(r"Docker\Docker\Docker Desktop.exe").is_file());
+    LAST_EXTERNAL_PLUGINS.store(
+        crate::dockerctx::windows_external_plugin_mask(&sys_refs, plugins.as_deref(), local.as_deref(), desktop),
+        Ordering::Release,
+    );
+    let host = npipe_host(pipe);
+    match crate::dockerctx::repair_windows_config(
+        &dir,
+        crate::dockerctx::WindowsRepairOpts {
+            ours: crate::flavor::CONTEXT.get(),
+            description: "Kiri (WSL2)",
+            host: &host,
+            plugins_dir: plugins.as_deref(),
+            local_app_data: local.as_deref(),
+            system_plugin_dirs: &sys_refs,
+            force_context_write: false,
+            set_current_if_empty: false,
+            force_use: false,
+            desktop_installed: desktop,
+        },
+    ) {
+        Ok(r) if r.context_written || r.plugins_added || r.current_context_set => {
+            crate::serve::log(&format!(
+                "docker config self-healed (context={}, plugins={}, current={})",
+                r.context_written, r.plugins_added, r.current_context_set
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => crate::serve::log(&format!("docker config: could not self-heal ({e})")),
+    }
+}
+
+/// Ensures the `kiri` context exists and is plain `docker`'s current context,
+/// keeping logins, credential helpers and plugin folders untouched (#369).
+pub fn use_kiri_context() -> io::Result<()> {
+    let dir = crate::dockerctx::docker_dir().ok_or_else(|| io::Error::other("USERPROFILE is not set"))?;
+    let ours = crate::flavor::CONTEXT.get();
+    crate::dockerctx::use_ours(&dir, &context_meta(&dir, ours), ours, "Kiri (WSL2)", &npipe_host(&crate::client::pipe()))
 }
 
 /// The docker CLI on Kiri's context, without a console window, for Compose
@@ -1146,24 +1543,23 @@ fn compose_store() -> Option<std::path::PathBuf> {
     prefs_path().map(|p| p.with_file_name("compose.json"))
 }
 
-/// Runs the docker CLI without a console window: its output, or why it failed.
-fn docker(args: &[&str]) -> io::Result<String> {
-    let mut cmd = crate::win::tool(&crate::detail::docker_cli());
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-    let out = cmd.args(args).output()?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned()))
-    }
-}
-
 fn builds_event() -> String {
     match crate::builds::list() {
         Ok(b) => json!({"type": "builds", "builds": b}),
         Err(e) => json!({"type": "builds", "error": e.to_string()}),
     }
     .to_string()
+}
+
+static BUILDS: crate::builds::singleflight::SingleFlight =
+    crate::builds::singleflight::SingleFlight::new();
+
+/// Builds view: reads BuildKit's build history single-flight with one
+/// coalesced re-run so slow Buildx queries never pile up child processes or
+/// drop a refresh asked for mid-flight (#1016). The page asks only while the
+/// Builds view is open and visible.
+fn spawn_builds() {
+    BUILDS.spawn(|| emit(builds_event()));
 }
 
 /// Which builder docker build uses, as chosen (crate::buildwith). An older
@@ -1194,10 +1590,15 @@ fn build_with() {
     }
 }
 
-/// Which engine plain `docker` uses: Kiri, or back to the one before.
+/// Which engine plain `docker` uses: Kiri (made first if missing), "default",
+/// or another context that exists, keeping logins and plugin folders.
 fn use_context(name: &str) {
-    let result = if name.is_empty() { Err(io::Error::other("no context named")) } else { docker(&["context", "use", name]).map(drop) };
-    emit(status_event());
+    let result = (|| -> io::Result<()> {
+        let dir = crate::dockerctx::docker_dir().ok_or_else(|| io::Error::other("USERPROFILE is not set"))?;
+        let ours = crate::flavor::CONTEXT.get();
+        crate::dockerctx::switch(&dir, &context_meta(&dir, name), name, ours, "Kiri (WSL2)", &npipe_host(&crate::client::pipe()))
+    })();
+    emit_docker_state();
     emit(json!({"type": "usedcontext", "name": name, "error": result.as_ref().err().map(|e| e.to_string())}).to_string());
 }
 
@@ -1213,7 +1614,7 @@ fn domains_event() -> String {
 
 /// Settings → Domains, or the welcome: adds or removes the DNS rule.
 fn domains(on: bool) {
-    let _ = std::thread::Builder::new().name("kiri-domains".into()).spawn(move || {
+    crate::win::spawn_logged("kiri-domains", move || {
         if on && !crate::dns::serving() {
             emit(notice("error", &tr("Another program holds 127.0.0.1:53, so Kiri cannot answer for <name>.kiri.local; containers stay at <name>.kiri.localhost")));
             emit(domains_event());
@@ -1231,9 +1632,12 @@ fn domains(on: bool) {
     });
 }
 
-/// Puts `text` on the clipboard, by clip.exe: the page's own clipboard
-/// needs a gesture the WebView doesn't always see.
+/// Puts `text` on the clipboard natively (`CF_UNICODETEXT`), falling back to
+/// `clip.exe` only if another program holds the clipboard open across retries.
 pub(crate) fn clipboard(text: &str) -> io::Result<()> {
+    if win32_set_clipboard(text) {
+        return Ok(());
+    }
     use std::io::Write;
     let mut cmd = crate::win::tool("clip.exe");
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
@@ -1241,6 +1645,62 @@ pub(crate) fn clipboard(text: &str) -> io::Result<()> {
     child.stdin.take().ok_or_else(|| io::Error::other("no stdin"))?.write_all(text.as_bytes())?;
     let status = child.wait()?;
     if status.success() { Ok(()) } else { Err(io::Error::other("clip.exe failed")) }
+}
+
+fn win32_set_clipboard(text: &str) -> bool {
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let bytes = wide.len().saturating_mul(std::mem::size_of::<u16>());
+    // SAFETY: standard Win32 clipboard sequence; GlobalAlloc memory transfers
+    // ownership to the OS iff SetClipboardData succeeds, otherwise GlobalFree runs.
+    unsafe {
+        let mut opened = false;
+        for _ in 0..5 {
+            if OpenClipboard(0) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !opened {
+            return false;
+        }
+        if EmptyClipboard() == 0 {
+            CloseClipboard();
+            return false;
+        }
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if hmem.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let dst = GlobalLock(hmem) as *mut u16;
+        if dst.is_null() {
+            GlobalFree(hmem);
+            CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+        GlobalUnlock(hmem);
+        let ok = SetClipboardData(CF_UNICODETEXT, hmem as isize) != 0;
+        if !ok {
+            GlobalFree(hmem);
+        }
+        CloseClipboard();
+        ok
+    }
+}
+
+fn spawn_clipboard_copy(text: String) {
+    crate::win::spawn_logged("kiri-copy", move || {
+        if clipboard(&text).is_err() {
+            emit(notice("error", &tr("Couldn't copy to the clipboard")));
+        }
+    });
 }
 
 /// Kiri opening for the first time on this account: no settings were saved
@@ -1264,9 +1724,9 @@ fn prefs_path() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Kiri").join("ui.json"))
 }
 
-/// The settings, with the defaults for what the person hasn't picked: Kiri
-/// starts dark until Settings → Appearance says otherwise.
-pub fn prefs() -> Value {
+/// Fast UI settings read (`lang`, `theme`, `closeButton`, `stopOnQuit`) without
+/// querying `watch::is_enabled` or the login registry key.
+pub fn prefs_fast() -> Value {
     fresh();
     let mut p: Value = prefs_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
     if !p.is_object() {
@@ -1275,13 +1735,42 @@ pub fn prefs() -> Value {
     if p.get("theme").is_none() {
         p["theme"] = "dark".into();
     }
+    if p.get("stopOnQuit").is_none() {
+        p["stopOnQuit"] = false.into();
+    }
     p
+}
+
+/// The settings, with the defaults for what the person hasn't picked: Kiri
+/// starts dark until Settings → Appearance says otherwise.
+pub fn prefs() -> Value {
+    let mut p = prefs_fast();
+    p["watchBindMounts"] = json!(crate::watch::is_enabled());
+    if p.get("startAtLogin").is_none() {
+        p["startAtLogin"] = crate::setup::start_at_login().into();
+    }
+    p
+}
+
+/// Stops running containers and terminates Kiri's WSL distro when quitting
+/// with "Stop the engine when Kiri quits" on.
+pub fn stop() {
+    sharing::close_all();
+    let _ = match expect_ok(client::request("POST", "/kiri/stop", None)) {
+        Err(e) if e.to_string().contains("404") => expect_ok(client::request("POST", "/kiri/sleep", None)),
+        r => r,
+    };
+    if let Some(d) = distro() {
+        let mut cmd = crate::win::tool("wsl.exe");
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+        let _ = crate::update::output_within(cmd.args(["--terminate", &d]), crate::update::WSL_LIMIT);
+    }
 }
 
 /// `en` in the window's language (lang.rs), for words sent to the page:
 /// notices, and the setup steps.
 pub fn tr(en: &str) -> String {
-    crate::lang::tr(crate::lang::resolve(prefs()["lang"].as_str()), en)
+    crate::lang::tr(crate::lang::resolve(prefs_fast()["lang"].as_str()), en)
 }
 
 /// [`tr`] with `{name}` placeholders filled, as the page's tr() does.
@@ -1290,7 +1779,18 @@ pub fn trf(en: &str, vars: &[(&str, &dyn std::fmt::Display)]) -> String {
 }
 
 fn set_pref(name: &str, value: Value) {
-    if !matches!(name, "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "starAsked" | "updateAuto" | "lang" | "langAsked") {
+    if name == "watchBindMounts" {
+        let on = value.as_bool().unwrap_or(false);
+        if crate::watch::save_enabled(on).is_err() {
+            emit(notice("error", &trf("Could not save the setting to {path}", &[("path", &"%LOCALAPPDATA%\\Kiri\\settings.json")])));
+            emit(json!({"type": "prefs", "prefs": prefs()}).to_string());
+            return;
+        }
+        crate::watch::set_enabled(crate::watch::is_enabled());
+        emit(json!({"type": "prefs", "prefs": prefs()}).to_string());
+        return;
+    }
+    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "starAsked" | "updateAuto" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "lang" | "langAsked" | "closeButton" | "startAtLogin" | "stopOnQuit") {
         return;
     }
     let Some(path) = prefs_path() else { return };
@@ -1346,17 +1846,25 @@ mod tests {
     use serde_json::json;
     use std::io::ErrorKind;
 
+    #[test]
+    fn roots_are_sent_when_they_change_or_the_engine_is_new() {
+        assert!(super::roots_need_sending(None, "a", false));
+        assert!(!super::roots_need_sending(Some("a"), "a", false));
+        assert!(super::roots_need_sending(Some("a"), "b", false));
+        assert!(super::roots_need_sending(Some("a"), "a", true));
+    }
+
     /// As on the Mac and Linux: Stop on a stopped container, or Start on a
     /// running one, is done (Docker's 304, with no body), not an empty error.
     #[test]
     fn a_container_already_so_is_done_not_an_empty_error() {
         use super::{client::Response, expect_done};
         let answer = |status: u16, body: &str| Ok(Response { status, body: body.as_bytes().to_vec() });
-        assert!(expect_done(answer(304, "")).is_ok(), "already stopped, or already running");
-        assert!(expect_done(answer(204, "")).is_ok());
-        let refused = expect_done(answer(409, r#"{"message":"cannot start a paused container, try unpause instead"}"#));
+        assert!(expect_done("stop", answer(304, "")).is_ok(), "already stopped, or already running");
+        assert!(expect_done("start", answer(204, "")).is_ok());
+        let refused = expect_done("start", answer(409, r#"{"message":"cannot start a paused container, try unpause instead"}"#));
         assert_eq!(refused.unwrap_err().to_string(), "cannot start a paused container, try unpause instead");
-        assert!(expect_done(Err(std::io::Error::other("no engine"))).is_err());
+        assert!(expect_done("start", Err(std::io::Error::other("no engine"))).is_err());
     }
 
     /// Only Start ends a Stop: Kiri coming up (the window, or hidden at
@@ -1384,17 +1892,78 @@ mod tests {
     }
 
     #[test]
-    fn only_kiris_own_urls_open() {
-        assert!(allowed_url("http://localhost:8080/app"));
-        assert!(allowed_url("https://web.kiri.localhost/"));
-        assert!(allowed_url("http://api.kiri.local"));
-        assert!(allowed_url("https://github.com/libracoder/kiri"));
-        assert!(!allowed_url("http://evil.example/"));
-        // Bypass attempts the audit found.
-        assert!(!allowed_url("http://localhost:1@evil.example/"));
-        assert!(!allowed_url("http://evil.example\\x.kiri.localhost"));
-        assert!(!allowed_url("https://evil.example/#.kiri.localhost"));
-        assert!(!allowed_url("ftp://localhost/"));
+    fn background_engine_checks_mark_background_and_wake_does_not() {
+        let info = super::client::mock_reply(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"KiriStopped\":true}");
+        assert_eq!(super::stopped(), Some(true));
+        let req = String::from_utf8(info.lock().unwrap().clone()).unwrap();
+        assert!(req.contains("\r\nX-Kiri-Background: 1\r\n"), "stopped() must mark background: {req}");
+
+        let wake_wire = super::client::mock_reply(b"HTTP/1.1 204 No Content\r\n\r\n");
+        super::wake().unwrap();
+        let req = String::from_utf8(wake_wire.lock().unwrap().clone()).unwrap();
+        assert!(req.starts_with("POST /kiri/wake HTTP/1.1\r\n"), "{req}");
+        assert!(!req.contains("X-Kiri-Background"), "wake() must not mark background: {req}");
+
+        let proxy_get = super::client::mock_reply(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"settings\":{}}");
+        let proxy_put = super::client::mock_reply(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        super::push_windows_proxy(serde_json::json!({"http": null, "https": null, "no_proxy": [], "pac": false}), |_| std::collections::HashMap::new());
+        let get_req = String::from_utf8(proxy_get.lock().unwrap().clone()).unwrap();
+        let put_req = String::from_utf8(proxy_put.lock().unwrap().clone()).unwrap();
+        assert!(get_req.starts_with("GET /kiri/proxy HTTP/1.1\r\n") && get_req.contains("\r\nX-Kiri-Background: 1\r\n"), "{get_req}");
+        assert!(put_req.starts_with("PUT /kiri/proxy/system HTTP/1.1\r\n") && put_req.contains("\r\nX-Kiri-Background: 1\r\n"), "{put_req}");
+    }
+
+    #[test]
+    fn saves_stop_on_quit_and_start_at_login_prefs() {
+        let dir = std::env::temp_dir().join(format!("kiri-win-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::env::var_os("LOCALAPPDATA");
+        // SAFETY: serialized within this test binary's prefs test.
+        unsafe { std::env::set_var("LOCALAPPDATA", &dir) };
+        assert_eq!(super::prefs()["stopOnQuit"], false);
+        super::set_pref("stopOnQuit", serde_json::json!(true));
+        assert_eq!(super::prefs()["stopOnQuit"], true);
+        super::set_pref("stopOnQuit", serde_json::json!(false));
+        assert_eq!(super::prefs()["stopOnQuit"], false);
+        super::set_pref("startAtLogin", serde_json::json!(false));
+        assert_eq!(super::prefs()["startAtLogin"], false);
+        super::set_pref("startAtLogin", serde_json::json!(true));
+        assert_eq!(super::prefs()["startAtLogin"], true);
+        super::set_pref("forgeSkip", serde_json::json!("0.1.1"));
+        super::set_pref("forgeSnoozeUntil", serde_json::json!(1700000000000u64));
+        assert_eq!(super::prefs()["forgeSkip"], "0.1.1");
+        assert_eq!(super::prefs()["forgeSnoozeUntil"], 1700000000000u64);
+        match old {
+            Some(v) => unsafe { std::env::set_var("LOCALAPPDATA", v) },
+            None => unsafe { std::env::remove_var("LOCALAPPDATA") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn npipe_host_formats_pipe_url() {
+        assert_eq!(super::npipe_host(r"\\.\pipe\kiri"), "npipe:////./pipe/kiri");
+    }
+
+    #[test]
+    fn fresh_page_ready_on_containers_does_not_query_builds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static BUILDS_QUERIES: AtomicUsize = AtomicUsize::new(0);
+        fn count_builds() {
+            BUILDS_QUERIES.fetch_add(1, Ordering::AcqRel);
+        }
+        fn noop_ready() {}
+
+        BUILDS_QUERIES.store(0, Ordering::Release);
+        super::page_gone();
+        super::on_message_with(r#"{"cmd":"ready"}"#, count_builds, noop_ready);
+        assert_eq!(BUILDS_QUERIES.load(Ordering::Acquire), 0);
+        assert!(!super::BUILDS.is_busy());
+
+        super::on_message_with(r#"{"cmd":"builds"}"#, count_builds, noop_ready);
+        assert_eq!(BUILDS_QUERIES.load(Ordering::Acquire), 1);
     }
 
     #[test]
@@ -1510,9 +2079,73 @@ fn fonts_event() -> &'static str {
     EVENT.get_or_init(|| json!({"type": "fonts", "families": crate::app::font_families(false), "mono": crate::app::font_families(true)}).to_string())
 }
 
+fn ready_background() {
+    // Run ready's disk/registry/process queries off the Win32 UI thread
+    // so `WebMessageReceived` returns immediately.
+    crate::win::spawn_logged("kiri-ready", || {
+        // Listing the fonts is slow the first time: done off-thread,
+        // shortly after ready, so Settings has them at once.
+        crate::win::spawn_logged("kiri-fonts-warm", || {
+            std::thread::sleep(Duration::from_secs(3));
+            fonts_event();
+        });
+        let current_prefs = prefs();
+        emit_coalesced("prefs", json!({"type": "prefs", "prefs": current_prefs}).to_string());
+        // KIRI_STAR_PROMPT=1 shows the star card now, as on the Mac.
+        if std::env::var_os("KIRI_STAR_PROMPT").is_some() {
+            emit(r#"{"type":"starprompt"}"#.to_owned());
+        }
+        let dns_installed = crate::dns::installed();
+        let dns_serving = crate::dns::serving();
+        emit_coalesced(
+            "domains",
+            json!({
+                "type": "domains",
+                "on": dns_installed && dns_serving,
+                "suffix": if dns_installed && dns_serving { "kiri.local" } else { "kiri.localhost" },
+                "https": false,
+            })
+            .to_string(),
+        );
+        emit_docker_state();
+        crate::win::spawn_logged("kiri-ready-storage", crate::storage::emit_report);
+        ask_language();
+        // The first time, offer <name>.kiri.local, as the Mac does.
+        if !dns_installed && dns_serving && current_prefs["domainsAsked"] != true {
+            set_pref("domainsAsked", json!(true));
+            emit(r#"{"type":"welcome"}"#.to_owned());
+        }
+        // Which builder docker build uses: made so, and asked once with
+        // another engine here (the Mac's welcome comes first, as there).
+        crate::win::spawn_logged("kiri-buildwith", || {
+            build_with();
+            if let Some(engine) = crate::buildwith::ask() {
+                emit(json!({"type": "buildask", "engine": engine}).to_string());
+            }
+            emit(crate::buildwith::event());
+        });
+        send(Cmd::Refresh);
+        // Opening the window starts Kiri, unless it was stopped: that waits
+        // for Start (except when quitting stopped it with stopOnQuit).
+        send(if current_prefs["stopOnQuit"] == true { Cmd::Start } else { Cmd::Launch });
+        // Anything newer than this build, and a staged update not yet in.
+        crate::update::check_now(false);
+        // For checking the page by hand in a debug build.
+        if cfg!(debug_assertions)
+            && let Ok(js) = std::env::var("KIRI_UI_EVAL")
+        {
+            Handle.eval(js);
+        }
+    });
+}
+
 /// Handles one message from the page, on the window's thread: quick things
 /// here, the rest on the engine thread or a thread of their own.
 pub fn on_message(msg: &str) {
+    on_message_with(msg, spawn_builds, ready_background);
+}
+
+fn on_message_with(msg: &str, spawn_builds_fn: fn(), ready_bg: fn()) {
     let Ok(c) = serde_json::from_str::<PageCmd>(msg) else { return };
     // Ids and container names are plain tokens; anything else is not from
     // the page as written, and never reaches a request line.
@@ -1523,47 +2156,7 @@ pub fn on_message(msg: &str) {
     match c.cmd.as_str() {
         // An uncaught error in the page (the shim in app.rs reports it).
         "jserror" => crate::serve::log(&format!("page: {}", c.name.chars().take(300).collect::<String>())),
-        "ready" => {
-            // Listing the fonts is slow the first time: done now, off the
-            // window's thread, so Settings has them at once.
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(3));
-                fonts_event();
-            });
-            emit(json!({"type": "prefs", "prefs": prefs()}).to_string());
-            // KIRI_STAR_PROMPT=1 shows the star card now, as on the Mac.
-            if std::env::var_os("KIRI_STAR_PROMPT").is_some() {
-                emit(r#"{"type":"starprompt"}"#.to_owned());
-            }
-            emit(domains_event());
-            emit(status_event());
-            ask_language();
-            // The first time, offer <name>.kiri.local, as the Mac does.
-            if !crate::dns::installed() && crate::dns::serving() && prefs()["domainsAsked"] != true {
-                set_pref("domainsAsked", json!(true));
-                emit(r#"{"type":"welcome"}"#.to_owned());
-            }
-            // Which builder docker build uses: made so, and asked once with
-            // another engine here (the Mac's welcome comes first, as there).
-            std::thread::spawn(|| {
-                build_with();
-                if let Some(engine) = crate::buildwith::ask() {
-                    emit(json!({"type": "buildask", "engine": engine}).to_string());
-                }
-                emit(crate::buildwith::event());
-            });
-            send(Cmd::Refresh);
-            // Opening the window starts Kiri, unless it was stopped: that waits for Start.
-            send(Cmd::Launch);
-            // Anything newer than this build, and a staged update not yet in.
-            crate::update::check_now(false);
-            // For checking the page by hand in a debug build.
-            if cfg!(debug_assertions) {
-                if let Ok(js) = std::env::var("KIRI_UI_EVAL") {
-                    Handle.eval(js);
-                }
-            }
-        }
+        "ready" => ready_bg(),
         "start" => send(Cmd::Start),
         "stop" => send(Cmd::Stop),
         "refresh" => send(Cmd::Refresh),
@@ -1641,7 +2234,7 @@ pub fn on_message(msg: &str) {
         // Settings → Builds and the first-run question; with a value, switches.
         "buildwith" => {
             let with = c.value.as_str().and_then(crate::buildwith::With::parse);
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-set-buildwith", move || {
                 if let Some(with) = with
                     && let Err(e) = crate::buildwith::choose(with)
                 {
@@ -1650,10 +2243,46 @@ pub fn on_message(msg: &str) {
                 emit(crate::buildwith::event());
             });
         }
-        // The docker CLI can take a moment: off the window's thread.
-        "usecontext" => {
-            std::thread::spawn(move || use_context(&c.name));
+        "buildprune" => {
+            crate::win::spawn_logged("kiri-buildprune", || {
+                let e = match client::request("POST", "/build/prune?all=1", None) {
+                    Ok(r) if r.ok() => json!({"type": "buildpruned", "freed": r.json()["SpaceReclaimed"]}),
+                    Ok(r) => json!({"type": "buildpruned", "error": r.error()}),
+                    Err(e) => json!({"type": "buildpruned", "error": e.to_string()}),
+                };
+                emit(e.to_string());
+                send(Cmd::Refresh);
+            });
         }
+        "buildersettings" => {
+            crate::win::spawn_logged("kiri-bldr-get", || builder_settings(None));
+        }
+        "setbuildersettings" => {
+            let body = c.value;
+            crate::win::spawn_logged("kiri-bldr-set", move || builder_settings(Some(body)));
+        }
+        // Settings → Builds: Forge, Kiri's own build engine, for `kiri build`, on or off.
+        "nativebuild" => {
+            let set = c.value.as_bool();
+            crate::win::spawn_logged("kiri-nativebuild", move || native_build(set));
+        }
+        "forgecheck" => {
+            crate::win::spawn_logged("kiri-forgecheck", forge_check);
+        }
+        "forgeupdate" => {
+            crate::win::spawn_logged("kiri-forgeupdate", forge_update);
+        }
+        // macOS-only settings: report unsupported cleanly on Windows.
+        "vmnet" => emit(json!({"type": "vmnet", "supported": false}).to_string()),
+        "setvmnet" => {}
+        "shellpath" => emit(json!({"type": "shellpath", "supported": false}).to_string()),
+        "setshellpath" => {}
+        "uninstall" => emit(notice("error", &tr("Uninstall Kiri from Windows Settings → Apps"))),
+        // Config update can be done synchronously or off-thread.
+        "usecontext" => {
+            crate::win::spawn_logged("kiri-usecontext", move || use_context(&c.name));
+        }
+        "dockersock" => spawn_docker_state(false),
         // The Kubernetes section: Pods, Services, a pod's logs, Start.
         "k8s" => crate::k8s::handle(&c.action, &c.value),
         // Share: public links for a port or container, and the Share account.
@@ -1670,7 +2299,7 @@ pub fn on_message(msg: &str) {
         "sharetunnels" => sharing::tunnels(),
         "sharetraffic" => sharing::traffic(),
         "usage" => {
-            std::thread::spawn(|| emit(usage::event()));
+            crate::win::spawn_logged("kiri-usage", || emit(usage::event()));
         }
         "sharestop" => sharing::stop_tunnel(c.name),
         "sharebrowse" => sharing::browse_tunnel(&c.name),
@@ -1683,10 +2312,8 @@ pub fn on_message(msg: &str) {
         "term" => match c.name.as_str() {
             // A selection can be a whole screen of output.
             "copy" => {
-                if let Some(text) = c.value.as_str().filter(|t| !t.is_empty() && t.len() <= crate::term::COPY_MAX)
-                    && clipboard(text).is_err()
-                {
-                    emit(notice("error", &tr("Couldn't copy to the clipboard")));
+                if let Some(text) = c.value.as_str().filter(|t| !t.is_empty() && t.len() <= crate::term::COPY_MAX) {
+                    spawn_clipboard_copy(text.to_owned());
                 }
             }
             "paste" => {
@@ -1703,8 +2330,8 @@ pub fn on_message(msg: &str) {
         },
         // The page can't write the clipboard itself; IDs and short text only.
         "copy" => {
-            if !c.name.is_empty() && c.name.len() <= 4096 && clipboard(&c.name).is_err() {
-                emit(notice("error", &tr("Couldn't copy to the clipboard")));
+            if !c.name.is_empty() && c.name.len() <= 4096 {
+                spawn_clipboard_copy(c.name);
             }
         }
         // About's Check now.
@@ -1714,9 +2341,9 @@ pub fn on_message(msg: &str) {
         "updatecancel" => crate::update::cancel_download(),
         "updaterestart" => crate::update::restart_now(),
         "restartengine" => crate::update::restart_engine_now(),
-        // What's new: the feed names the page, so only runkiri.com's.
+        // What's new: the feed names the page; notes_url_ok says which open.
         "updatenotes" => {
-            if c.name.strip_prefix("https://runkiri.com/").is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b))) {
+            if notes_url_ok(&c.name) {
                 crate::app::open_url(&c.name);
             }
         }
@@ -1851,7 +2478,7 @@ pub fn on_message(msg: &str) {
         // Before Run: what the image's start script won't start without.
         "needs" => {
             let image = c.name;
-            std::thread::spawn(move || emit(needs::event(&image)));
+            crate::win::spawn_logged("kiri-needs", move || emit(needs::event(&image)));
         }
         // A container that stopped: its last lines, for why.
         "lastlogs" => detail::last_logs(c.id),
@@ -1873,7 +2500,7 @@ pub fn on_message(msg: &str) {
         }
         "terminal" => detail::terminal(&c.name, &env().pipe),
         "open" => {
-            if allowed_url(&c.name) {
+            if crate::weburl::allowed(&c.name) {
                 crate::app::open_url(&c.name);
             }
         }
@@ -1882,7 +2509,19 @@ pub fn on_message(msg: &str) {
                 let theme = c.value.as_str().unwrap_or("").to_owned();
                 Handle.run(move |ui| ui.set_theme(&theme));
             }
-            set_pref(&c.name, c.value);
+            let (pref_name, pref_val) = (c.name, c.value);
+            crate::win::spawn_logged("kiri-setpref", move || {
+                let start_login = (pref_name == "startAtLogin").then(|| pref_val.as_bool()).flatten();
+                set_pref(&pref_name, pref_val);
+                if let Some(on) = start_login
+                    && let Err(e) = crate::setup::set_start_at_login(on)
+                {
+                    crate::serve::log(&format!("start at sign-in: {e}"));
+                    set_pref("startAtLogin", (!on).into());
+                    emit(notice("error", &e.to_string()));
+                    emit_coalesced("prefs", json!({"type": "prefs", "prefs": prefs()}).to_string());
+                }
+            });
         }
         // A language the page doesn't carry yet (the main window and setup open
         // with one; setup's langwords comes here too, not being a setup- command):
@@ -1894,14 +2533,14 @@ pub fn on_message(msg: &str) {
         }
         // Off the window's thread: GDI lists every installed face, twice.
         "fonts" => {
-            std::thread::spawn(|| emit(fonts_event().to_owned()));
+            crate::win::spawn_logged("kiri-fonts", || emit(fonts_event().to_owned()));
         }
         "proxy" => {
-            std::thread::spawn(|| proxy(None));
+            crate::win::spawn_logged("kiri-proxy-get", || proxy(None));
         }
         "setproxy" => {
             let body = c.value;
-            std::thread::spawn(move || proxy(Some(body)));
+            crate::win::spawn_logged("kiri-proxy-set", move || proxy(Some(body)));
         }
         // Settings → Network: full daemon.json (mirrors), as Mac `daemon` / `setdaemon`.
         "daemon" => {
@@ -1913,34 +2552,34 @@ pub fn on_message(msg: &str) {
         }
         // Older Registries tab shape (still used by some UI builds).
         "registryconfig" => {
-            std::thread::spawn(|| registry_config(None));
+            crate::win::spawn_logged("kiri-reg-get", || registry_config(None));
         }
         "setregistryconfig" => {
             let body = c.value;
-            std::thread::spawn(move || registry_config(Some(body)));
+            crate::win::spawn_logged("kiri-reg-set", move || registry_config(Some(body)));
         }
         // Settings → Resources: WSL's CPUs and memory, in .wslconfig.
         "resources" => crate::wslconfig::resources(None),
         "setresources" => crate::wslconfig::resources(Some(c.value)),
         "domains" => domains(c.value.as_bool().unwrap_or(false)),
         "routerports" => {
-            std::thread::spawn(|| router_ports(None));
+            crate::win::spawn_logged("kiri-rtr-get", || router_ports(None));
         }
         "setrouterports" => {
             let body = c.value;
-            std::thread::spawn(move || router_ports(Some(body)));
+            crate::win::spawn_logged("kiri-rtr-set", move || router_ports(Some(body)));
         }
         // The USB view: usbipd-win's devices, and which are in WSL.
         "usb" => {
-            std::thread::spawn(|| emit(crate::usb::list().to_string()));
+            crate::win::spawn_logged("kiri-usb-list", || emit(crate::usb::list().to_string()));
         }
         "usbattach" | "usbdetach" | "usbinstall" => crate::usb::handle(if c.cmd == "usbattach" { "usbattach" } else if c.cmd == "usbdetach" { "usbdetach" } else { "usbinstall" }, c.name),
         // The Builds view: BuildKit's history, read only while the view is open.
         "builds" => {
-            std::thread::spawn(|| emit(builds_event()));
+            spawn_builds_fn();
         }
         "build" => {
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-build-detail", move || {
                 emit(match crate::builds::detail(&c.name, &c.id) {
                     Ok(mut b) => {
                         b["type"] = "build".into();
@@ -1953,7 +2592,7 @@ pub fn on_message(msg: &str) {
         }
         // Builds → Layers: the image a build made.
         "buildlayers" => {
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-build-layers", move || {
                 emit(match crate::builds::layers(&c.name, &c.id) {
                     Ok(mut l) => {
                         l["type"] = "buildlayers".into();
@@ -1966,7 +2605,7 @@ pub fn on_message(msg: &str) {
         }
         // Images → an image's layers, read by the engine in WSL (crate::scan).
         "imagelayers" => {
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-image-layers", move || {
                 emit(match crate::scan::image_layers(&c.name) {
                     Ok(mut l) => {
                         l["type"] = "imagelayers".into();
@@ -1979,7 +2618,7 @@ pub fn on_message(msg: &str) {
         }
         // Security: scan an image (name or ID) with Grype, or show its last scan.
         "scan" => {
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-scan", move || {
                 let name = c.name;
                 let mut last = (String::new(), 255u8);
                 let r = crate::scan::scan(&name, &mut |phase, pct| {
@@ -1997,7 +2636,7 @@ pub fn on_message(msg: &str) {
         }
         // An image's scan history, or one scan of it (`id` its time).
         "scanhistory" => {
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-scan-hist", move || {
                 emit(match crate::scan::history(&c.name) {
                     Ok(h) => json!({"type": "scanhistory", "name": c.name, "scans": h["scans"]}),
                     Err(e) => json!({"type": "scanhistory", "name": c.name, "error": e.to_string()}),
@@ -2006,7 +2645,7 @@ pub fn on_message(msg: &str) {
             });
         }
         "scanopen" => {
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-scan-open", move || {
                 emit(match crate::scan::open(&c.name, c.id.parse::<u64>().ok()) {
                     Ok(res) => json!({"type": "scanresult", "name": c.name, "result": res}),
                     Err(e) => json!({"type": "scanresult", "name": c.name, "error": e.to_string()}),
@@ -2015,7 +2654,7 @@ pub fn on_message(msg: &str) {
             });
         }
         "savesbom" => {
-            std::thread::spawn(move || match crate::scan::save_sbom(&c.name, c.id.parse().unwrap_or(0), &c.path) {
+            crate::win::spawn_logged("kiri-save-sbom", move || match crate::scan::save_sbom(&c.name, c.id.parse().unwrap_or(0), &c.path) {
                 Ok(to) => {
                     emit(notice("ok", &trf("Saved the SBOM to Downloads as {file}", &[("file", &to.file_name().unwrap_or_default().to_string_lossy())])));
                     crate::app::reveal(&to);
@@ -2025,12 +2664,45 @@ pub fn on_message(msg: &str) {
         }
         "advisory" => crate::scan::open_advisory(&c.name),
         "rmbuild" => {
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-rm-build", move || {
                 if let Err(e) = crate::builds::remove(&c.name, &c.id) {
                     emit(notice("error", &trf("Couldn't remove the build: {error}", &[("error", &e)])));
                 }
-                emit(builds_event());
+                spawn_builds_fn();
             });
+        }
+        // Settings → Storage: where WSL keeps Kiri's VHDX, and moving it.
+        "storage" => {
+            crate::win::spawn_logged("kiri-storage-get", crate::storage::emit_report);
+        }
+        "volumesizes" => {
+            spawn_volume_sizes();
+        }
+        "storagepick" => {
+            crate::app::pick_folder(&tr("Choose a storage folder"), |path| {
+                if let Some(p) = path {
+                    let s = p.to_string_lossy().into_owned();
+                    crate::win::spawn_logged("kiri-storage-pick", move || crate::storage::check_and_emit(Some(s), false, false));
+                }
+            });
+        }
+        "storagecheck" => {
+            let path = (!c.path.trim().is_empty()).then(|| c.path.clone());
+            let fresh = c.value["fresh"] == true;
+            let reset = c.value["reset"] == true;
+            crate::win::spawn_logged("kiri-storage-chk", move || crate::storage::check_and_emit(path, fresh, reset));
+        }
+        "storagemove" => {
+            let path = (!c.path.trim().is_empty()).then(|| c.path.clone());
+            let fresh = c.value["fresh"] == true;
+            crate::storage::start_move(path, fresh);
+        }
+        "storagereset" => crate::storage::reset(),
+        "storageretry" => crate::storage::retry(),
+        "storageremoveold" => crate::storage::remove_old(),
+        "storagereclaim" => crate::storage::reclaim(),
+        "storageprune" => {
+            crate::win::spawn_logged("kiri-storage-prune", storage_prune);
         }
         // Settings → Diagnostics and an error's Details: crate::diag.
         cmd @ ("diaglogs" | "diagreport" | "diagsend" | "diagcrashes" | "diagsendcrash" | "diagfolder") => {
@@ -2038,11 +2710,11 @@ pub fn on_message(msg: &str) {
         }
         // Settings → Import, from Docker Desktop: as on the Mac and Linux.
         "importsources" => {
-            std::thread::spawn(|| emit(json!({"type": "importsources", "sources": crate::import::sources()}).to_string()));
+            crate::win::spawn_logged("kiri-import-src", || emit(json!({"type": "importsources", "sources": crate::import::sources()}).to_string()));
         }
         "inventory" => {
             let source = c.name;
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-inventory", move || {
                 let event = match crate::import::inventory(&source) {
                     Ok(mut v) => {
                         v["type"] = "inventory".into();
@@ -2055,7 +2727,7 @@ pub fn on_message(msg: &str) {
         }
         "import" => {
             let (source, picked) = (c.name, c.value);
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-import", move || {
                 let (mut done, mut failed) = (0, 0);
                 for (kind, f) in [("images", crate::import::image as fn(&str, &str) -> std::io::Result<()>), ("volumes", crate::import::volume), ("containers", crate::import::container)] {
                     for name in picked[kind].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
@@ -2118,10 +2790,14 @@ fn windows_proxy() -> Value {
 
 /// Tells the daemon what Windows' proxy is. A proxy on Windows' own
 /// 127.0.0.1 (Windows' or one set in Settings → Network) is reached through
-/// the relay (relay.rs), and the daemon gets its ports too.
+/// the relay (relay.rs), and the daemon gets its ports too. Sent every
+/// minute, so marked as the window's own: it never keeps the VM awake.
 pub(crate) fn send_windows_proxy() {
-    let mut body = windows_proxy();
-    let custom = client::get("/kiri/proxy").map(|v| v["settings"].clone()).unwrap_or_default();
+    push_windows_proxy(windows_proxy(), crate::relay::ports);
+}
+
+fn push_windows_proxy(mut body: Value, relay_ports: impl FnOnce(&[u16]) -> std::collections::HashMap<u16, u16>) {
+    let custom = client::get_background("/kiri/proxy").map(|v| v["settings"].clone()).unwrap_or_default();
     let mut targets: Vec<u16> = [&body["http"], &body["https"], &custom["http"], &custom["https"]]
         .iter()
         .filter_map(|v| v.as_str())
@@ -2129,9 +2805,41 @@ pub(crate) fn send_windows_proxy() {
         .collect();
     targets.sort_unstable();
     targets.dedup();
-    let relay = crate::relay::ports(&targets);
+    let relay = relay_ports(&targets);
     body["relay"] = relay.iter().map(|(t, l)| (t.to_string(), json!(l))).collect::<serde_json::Map<_, _>>().into();
-    let _ = client::request("PUT", "/kiri/proxy/system", Some(&body));
+    let _ = client::request_with("PUT", "/kiri/proxy/system", Some(&body), true);
+}
+
+/// The Windows store's root certificates for the daemon in WSL (#303): the
+/// ones the bundled set lacks (a company root, Group Policy's) and the
+/// distrusted ones, so pulls trust what Windows trusts, as on the Mac.
+/// The daemon keeps them and only acts on a change, so they are sent when
+/// they differ from what was last sent, or when `force` (the engine has just
+/// started, and may be a new one). Marked as the window's own (background) so
+/// periodic sends never keep the VM awake.
+pub(crate) fn send_windows_roots(force: bool) {
+    static SENT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let host = crate::roots::host_export();
+    let list = |l: &[rustls_pki_types::CertificateDer<'static>]| l.iter().map(|c| crate::roots::hex(c)).collect::<Vec<_>>();
+    let body = json!({"certs": list(&host.certs), "distrusted": list(&host.distrusted)});
+    let digest = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(body.to_string().as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let mut last = SENT.lock().unwrap_or_else(|e| e.into_inner());
+    if !roots_need_sending(last.as_deref(), &digest, force) {
+        return;
+    }
+    // Kept only once the daemon took them, so a failed send is tried again.
+    if client::request_with("PUT", "/kiri/roots/host", Some(&body), true).is_ok_and(|r| r.ok()) {
+        *last = Some(digest);
+    }
+}
+
+/// Whether the roots with `digest` go to the daemon: they changed since
+/// `last` was sent, nothing was sent yet, or `force`.
+fn roots_need_sending(last: Option<&str>, digest: &str, force: bool) -> bool {
+    force || last != Some(digest)
 }
 
 /// Settings → Domains: reads (or moves, then reads) the routers' ports. The
@@ -2146,6 +2854,79 @@ fn router_ports(set: Option<Value>) {
     let mut v = client::get("/kiri/domains").unwrap_or_else(|e| json!({"error": e.to_string()}));
     v["type"] = json!("routerports");
     emit(v.to_string());
+}
+
+/// Settings → Builds: whether `kiri build` uses Forge, Kiri's own build engine (the
+/// engine's setting, as `kiri builder use` sets it); with a value, switches
+/// it first.
+fn native_build(set: Option<bool>) {
+    if let Some(on) = set
+        && let Err(e) = expect_ok(client::request("POST", "/kiri/builder", Some(&json!({"native": on}))))
+    {
+        emit(notice("error", &trf("Couldn't change the builder kiri build uses: {error}", &[("error", &e)])));
+    }
+    let mut v = client::get("/kiri/builder").unwrap_or_else(|e| json!({"error": e.to_string()}));
+    v["type"] = json!("nativebuild");
+    emit(v.to_string());
+}
+
+fn forge_check() {
+    match client::request("GET", "/kiri/builder/check", None) {
+        Ok(r) if r.ok() => {
+            let mut v = r.json();
+            let has_upd = v["update_available"].as_bool() == Some(true);
+            v["type"] = json!("forgecheck");
+            v["manual"] = json!(true);
+            emit(v.to_string());
+            if has_upd {
+                native_build(None);
+            }
+        }
+        Ok(r) => emit(json!({"type": "forgecheck", "manual": true, "error": r.error()}).to_string()),
+        Err(e) => emit(json!({"type": "forgecheck", "manual": true, "error": e.to_string()}).to_string()),
+    }
+}
+
+/// Checks for a standalone `kiri-forge` update in the background without waking
+/// a stopped engine or emitting transient errors on startup.
+pub fn forge_check_bg(manual: bool) {
+    if !manual && (prefs()["updateAuto"] == false || crate::serve::is_stopped()) {
+        return;
+    }
+    if let Ok(mut v) = client::get_background("/kiri/builder/check") {
+        let has_upd = v["update_available"].as_bool() == Some(true);
+        v["type"] = json!("forgecheck");
+        v["manual"] = json!(manual);
+        emit(v.to_string());
+        if has_upd && let Ok(mut nv) = client::get_background("/kiri/builder") {
+            nv["type"] = json!("nativebuild");
+            emit(nv.to_string());
+        }
+    }
+}
+
+fn forge_update() {
+    let began = std::time::Instant::now();
+    match client::request("POST", "/kiri/builder/update", None) {
+        Ok(r) if r.ok() => {
+            let mut v = r.json();
+            let ver = v["updated_to"].as_str().or_else(|| v["forge"]["version"].as_str()).unwrap_or_default().to_owned();
+            v["type"] = json!("nativebuild");
+            emit(v.to_string());
+            emit(json!({"type": "forgeupdated", "updated_to": ver, "ms": began.elapsed().as_millis() as u64}).to_string());
+            emit(notice("ok", &format!("Forge {ver} · {}", tr("Installed"))));
+        }
+        Ok(r) => {
+            let err = r.error();
+            emit(json!({"type": "forgeupdated", "error": err}).to_string());
+            emit(notice("error", &trf("Couldn't download it: {error}", &[("error", &err)])));
+        }
+        Err(e) => {
+            let err = e.to_string();
+            emit(json!({"type": "forgeupdated", "error": err}).to_string());
+            emit(notice("error", &trf("Couldn't download it: {error}", &[("error", &err)])));
+        }
+    }
 }
 
 /// Settings → Network: the daemon's proxy settings.
@@ -2218,6 +2999,100 @@ fn registry_config(set: Option<Value>) {
     emit(ev.to_string());
 }
 
+fn storage_prune() {
+    let mut freed = 0u64;
+    let mut containers = 0usize;
+    let mut images = 0usize;
+    let mut err: Option<String> = None;
+    for (endpoint, kind) in [("/containers/prune", "c"), ("/images/prune", "i"), ("/build/prune?all=1", "b")] {
+        match client::request("POST", endpoint, None) {
+            Ok(r) if r.ok() => {
+                let v = r.json();
+                freed = freed.saturating_add(v["SpaceReclaimed"].as_u64().unwrap_or(0));
+                if kind == "c" {
+                    containers = v["ContainersDeleted"].as_array().map_or(0, Vec::len);
+                } else if kind == "i" {
+                    images = v["ImagesDeleted"].as_array().map_or(0, Vec::len);
+                }
+            }
+            Ok(r) => {
+                err = Some(r.error());
+                break;
+            }
+            Err(e) => {
+                err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    let ev = match err {
+        Some(e) => json!({"type": "storagepruned", "error": e}),
+        None => json!({"type": "storagepruned", "freed": freed, "containers": containers, "images": images}),
+    };
+    emit(ev.to_string());
+    crate::storage::emit_report();
+    send(Cmd::Refresh);
+}
+
+fn builder_settings(save: Option<Value>) {
+    if let Some(body) = save {
+        match client::request("POST", "/kiri/builder", Some(&body)) {
+            Ok(r) if r.ok() => {
+                let mut v = r.json();
+                v["type"] = json!("buildersettings");
+                emit(v.to_string());
+                emit(notice("ok", &tr("Builder settings saved")));
+                return;
+            }
+            Ok(r) => emit(notice("error", &trf("Could not save builder settings: {error}", &[("error", &r.error())]))),
+            Err(e) => emit(notice("error", &trf("Could not save builder settings: {error}", &[("error", &e)]))),
+        }
+    }
+    let mut ev = client::get_background("/kiri/builder").unwrap_or_else(|e| json!({"error": e.to_string()}));
+    ev["type"] = json!("buildersettings");
+    emit(ev.to_string());
+}
+
+/// Volumes view: reads each volume's disk usage asynchronously without waking
+/// a sleeping VM or touching WSL while stopped. Single-flight with coalesced
+/// re-run so repeated UI messages never accumulate background threads.
+fn spawn_volume_sizes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static RERUN: AtomicBool = AtomicBool::new(false);
+
+    if BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        RERUN.store(true, Ordering::Release);
+        return;
+    }
+    if !crate::win::spawn_logged("kiri-vol-sizes", || {
+        struct Guard<'a>(&'a AtomicBool);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard(&BUSY);
+        loop {
+            RERUN.store(false, Ordering::Release);
+            let sizes = if crate::serve::is_stopped() {
+                json!({})
+            } else {
+                client::get_background("/kiri/volumes/sizes")
+                    .ok()
+                    .and_then(|v| v.get("sizes").filter(|s| s.is_object()).cloned())
+                    .unwrap_or_else(|| json!({}))
+            };
+            emit(json!({"type": "volumesizes", "sizes": sizes}).to_string());
+            if !RERUN.swap(false, Ordering::AcqRel) {
+                break;
+            }
+        }
+    }) {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
 /// The tray's commands.
 pub fn on_tray(cmd: &str) {
     match cmd {
@@ -2229,5 +3104,78 @@ pub fn on_tray(cmd: &str) {
                 emit(json!({"type": "detail", "id": id}).to_string());
             }
         }
+    }
+}
+
+/// What's new's Read more: the feed names the page, so only a runkiri.com
+/// page, one of Kiri's releases on GitHub or Kiri Forge's repository there is
+/// opened.
+fn notes_url_ok(url: &str) -> bool {
+    const FORGE: &str = "https://github.com/libracoder/kiri-forge";
+    url == FORGE
+        || ["https://runkiri.com/", "https://github.com/libracoder/kiri/releases/", "https://github.com/libracoder/kiri-forge/"]
+            .iter()
+            .any(|p| url.strip_prefix(p).is_some_and(|rest| !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b))))
+}
+
+#[cfg(test)]
+mod notes_url_tests {
+    use super::notes_url_ok;
+
+    #[test]
+    fn only_runkiri_and_kiri_releases_open() {
+        assert!(notes_url_ok("https://runkiri.com/blog/kiri-0-3-0/"));
+        assert!(notes_url_ok("https://github.com/libracoder/kiri/releases/tag/v0.3.0"));
+        assert!(notes_url_ok("https://github.com/libracoder/kiri-forge"));
+        assert!(notes_url_ok("https://github.com/libracoder/kiri-forge/releases"));
+        for bad in [
+            "https://github.com/other/repo",
+            "https://github.com/libracoder/kiri/issues/1",
+            "https://github.com/libracoder/kiri-forge-other",
+            "https://github.com/libracoder/kiri/releases/../../../other/repo",
+            "https://runkiri.com/../x",
+            "https://github.com/libracoder/kiri-forge/x?y",
+            "https://github.com.evil.example/libracoder/kiri/releases/",
+            "http://github.com/libracoder/kiri/releases/x",
+            "https://github.com/libracoder/kiri/releases/x?y",
+            "https://runkiri.com/@x",
+        ] {
+            assert!(!notes_url_ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn idempotent_stop_accepts_304_and_404_while_start_keeps_404_error() {
+        use super::{client::Response, expect_done};
+        let answer = |status: u16, body: &str| Ok(Response { status, body: body.as_bytes().to_vec() });
+
+        assert!(expect_done("stop", answer(204, "")).is_ok());
+        assert!(expect_done("stop", answer(304, "")).is_ok());
+        assert!(expect_done("stop", answer(404, r#"{"message":"No such container: c1"}"#)).is_ok());
+        assert!(expect_done("remove", answer(404, r#"{"message":"No such container: c1"}"#)).is_ok());
+
+        for action in ["start", "restart", "pause", "unpause"] {
+            assert!(expect_done(action, answer(304, "")).is_ok(), "{action} 304");
+            let err = expect_done(action, answer(404, r#"{"message":"No such container: c1"}"#)).unwrap_err();
+            assert_eq!(err.to_string(), "No such container: c1", "{action} 404");
+        }
+
+        let empty_err = expect_done("stop", answer(500, "")).unwrap_err();
+        assert_eq!(empty_err.to_string(), "HTTP 500");
+    }
+
+    #[test]
+    fn external_plugin_watcher_detects_docker_desktop_install_and_uninstall_transitions() {
+        use std::sync::atomic::AtomicU8;
+        let slot = AtomicU8::new(u8::MAX);
+        // Uninitialised baseline records current mask without triggering a spurious transition.
+        assert!(!super::external_plugins_changed(&slot, 0));
+        assert!(!super::external_plugins_changed(&slot, 0));
+        // Docker Desktop installed while kiri-win is running: compose + buildx + Desktop appear.
+        assert!(super::external_plugins_changed(&slot, 0b111));
+        assert!(!super::external_plugins_changed(&slot, 0b111));
+        // Docker Desktop uninstalled while kiri-win is running: transitions back to 0 and triggers heal.
+        assert!(super::external_plugins_changed(&slot, 0));
+        assert!(!super::external_plugins_changed(&slot, 0));
     }
 }

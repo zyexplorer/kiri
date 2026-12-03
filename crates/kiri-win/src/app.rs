@@ -8,19 +8,21 @@
 //! `chrome.webview.postMessage`, so the page itself is unchanged.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment,
-    ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationStartingEventArgs, ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
-    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2WebResourceRequestedEventArgs,
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationStartingEventArgs,
+    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2ProcessFailedEventArgs, ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2WebResourceRequestedEventArgs,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{w, GUID, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -38,7 +40,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, BringWindowToTop, CallNextHookEx, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, FindWindowW, GetClientRect,
+    AppendMenuW, BringWindowToTop, CallNextHookEx, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DispatchMessageW, FindWindowW, GetClientRect,
     GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, IsZoomed, KillTimer, SetWindowsHookExW, UnhookWindowsHookEx,
     SM_CXSCREEN, SM_CYSCREEN, SW_MAXIMIZE, SW_SHOWNORMAL, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW,
     SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, HHOOK, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW,
@@ -76,7 +78,8 @@ pub fn in_setup() -> bool {
 }
 
 fn page_html() -> String {
-    if SETUP.load(Ordering::SeqCst) { crate::assemble::words(SETUP_PAGE, crate::engine::prefs()["lang"].as_str()) } else { crate::assemble::page(PAGE, crate::engine::prefs()["lang"].as_str()) }
+    let lang = crate::engine::prefs_fast()["lang"].as_str().map(str::to_owned);
+    if SETUP.load(Ordering::SeqCst) { crate::assemble::words(SETUP_PAGE, lang.as_deref()) } else { crate::assemble::page(PAGE, lang.as_deref()) }
 }
 
 /// Kiri's icon cropped to its artwork for Windows (brand/windows-icons.ps1),
@@ -117,16 +120,27 @@ window.addEventListener("error", e => window.chrome.webview.postMessage(JSON.str
 }
 
 /// The tray menu: what the engine last reported, kept for the next right-click.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Menu {
     pub vm: String,
     /// Running containers: id, name.
     pub running: Vec<(String, String)>,
 }
 
+impl Menu {
+    const fn empty() -> Self {
+        Self { vm: String::new(), running: Vec::new() }
+    }
+}
+
 type Job = Box<dyn FnOnce(&mut Ui) + Send>;
 
-static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+const MAX_JOBS: usize = 256;
+const MAX_BARE: usize = 16;
+
+static JOBS: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
+static EVAL_QUEUE: Mutex<crate::ui_queue::EvalQueue> = Mutex::new(crate::ui_queue::EvalQueue::new());
+static TRAY_MENU: Mutex<Menu> = Mutex::new(Menu::empty());
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// WH_KEYBOARD_LL handle so Ctrl+` works while the terminal / IME has focus.
 static TERM_HOOK: AtomicIsize = AtomicIsize::new(0);
@@ -146,6 +160,42 @@ struct PickFolderReq {
 }
 
 static PICK_FOLDER: Mutex<Option<PickFolderReq>> = Mutex::new(None);
+static WINDOW_VISIBLE: AtomicBool = AtomicBool::new(false);
+/// True only while a WebView2 instance is requested or live (`started && !released && !error_page`).
+/// `--background` launches keep this false so `emit()` drops payloads immediately in O(1).
+static WEBVIEW_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window is currently shown (not hidden in the tray).
+pub fn is_visible() -> bool {
+    WINDOW_VISIBLE.load(Ordering::Acquire)
+}
+
+/// Whether a WebView2 instance is requested or live to receive `emit` scripts.
+pub fn accepts_eval() -> bool {
+    WEBVIEW_ACTIVE.load(Ordering::Acquire)
+}
+
+fn post_wake_if_needed(need_wake: bool) {
+    if !need_wake {
+        return;
+    }
+    let hwnd = WINDOW.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        // SAFETY: posting to our own window; if the Win32 10,000-message queue
+        // is temporarily full, clear `wake_posted` so a subsequent push retries.
+        let ok = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_RUN, WPARAM(0), LPARAM(0)).is_ok() };
+        if !ok {
+            EVAL_QUEUE.lock().unwrap_or_else(PoisonError::into_inner).wake_failed();
+        }
+    } else {
+        EVAL_QUEUE.lock().unwrap_or_else(PoisonError::into_inner).wake_failed();
+    }
+}
+
+fn wake_ui() {
+    let need_wake = EVAL_QUEUE.lock().unwrap_or_else(PoisonError::into_inner).request_wake();
+    post_wake_if_needed(need_wake);
+}
 
 /// What the rest of kiri-win uses to reach the window, from any thread.
 #[derive(Debug, Clone, Copy)]
@@ -153,21 +203,51 @@ pub struct Handle;
 
 impl Handle {
     pub fn run(self, job: impl FnOnce(&mut Ui) + Send + 'static) {
-        JOBS.lock().unwrap_or_else(PoisonError::into_inner).push(Box::new(job));
-        let hwnd = WINDOW.load(Ordering::SeqCst);
-        if hwnd != 0 {
-            // SAFETY: posting to our own window; a closed one just drops it.
-            let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_RUN, WPARAM(0), LPARAM(0)) };
+        {
+            let mut jobs = JOBS.lock().unwrap_or_else(PoisonError::into_inner);
+            if jobs.len() >= MAX_JOBS {
+                jobs.pop_front();
+            }
+            jobs.push_back(Box::new(job));
         }
+        wake_ui();
     }
 
     /// Runs `js` in the page (queued until it has loaded).
     pub fn eval(self, js: String) {
-        self.run(move |ui| ui.eval(js));
+        self.eval_coalesced(None, js);
+    }
+
+    /// Runs `js` in the page, overwriting any queued snapshot with the same `key`
+    /// so stalled UI threads never accumulate duplicate `lists`/`vm`/`state` frames.
+    pub fn eval_coalesced(self, key: Option<&'static str>, js: String) {
+        if !WEBVIEW_ACTIVE.load(Ordering::Acquire) {
+            return;
+        }
+        let visible = is_visible();
+        if !visible && key.is_none() {
+            // Drop unkeyed streaming scripts while hidden in the tray.
+            return;
+        }
+        let need_wake = {
+            let mut q = EVAL_QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
+            let wake = q.push(key, js);
+            if !visible && wake {
+                // Keep latest coalesced slot parked until Ui::show() without waking hidden WebView2.
+                q.wake_failed();
+                false
+            } else {
+                wake
+            }
+        };
+        post_wake_if_needed(need_wake);
     }
 
     pub fn set_menu(self, menu: Menu) {
-        self.run(move |ui| ui.menu = menu);
+        let mut slot = TRAY_MENU.lock().unwrap_or_else(PoisonError::into_inner);
+        if *slot != menu {
+            *slot = menu;
+        }
     }
 }
 
@@ -184,12 +264,20 @@ pub struct Ui {
     hwnd: HWND,
     webview: Option<ICoreWebView2>,
     controller: Option<ICoreWebView2Controller>,
-    /// Scripts waiting for the page to load.
-    pending: Vec<String>,
+    /// Scripts waiting for the page to load (strictly bounded).
+    pending: crate::ui_queue::PendingScripts,
     loaded: bool,
     /// The webview has been asked for.
     started: bool,
-    menu: Menu,
+    /// Counts the webviews asked for: one that arrives after the window
+    /// let go of it (closed while WebView2 was still making it) is dropped.
+    generation: u64,
+    /// The window has no live webview (`--background` before first show, or
+    /// Settings → Closing the window → Close): what the engine sends meanwhile
+    /// is dropped, not queued, as the page asks for everything again when it loads.
+    released: bool,
+    /// The error page is currently displayed (`show_error`): drop incoming scripts.
+    error_page: bool,
     /// Every message the page sends; called outside the borrow of UI.
     on_message: Rc<dyn Fn(String)>,
 }
@@ -202,12 +290,21 @@ impl std::fmt::Debug for Ui {
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    /// Set when `run_jobs()` fires inside a nested COM STA pump while `UI` is
+    /// already mutably borrowed, avoiding a 100% CPU `PostMessageW(WM_RUN)` spin.
+    static DEFERRED_RUN: Cell<bool> = const { Cell::new(false) };
+    /// Reusable 16px DPI-scaled tray icon across `TaskbarCreated` Explorer restarts.
+    static TRAY_ICON: Cell<Option<HICON>> = const { Cell::new(None) };
 }
 
 /// None when there is no window yet, or while it is busy: Win32 calls the
 /// window procedure from inside calls made on it (ShowWindow sends WM_SIZE).
 fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    UI.with(|u| u.try_borrow_mut().ok()?.as_mut().map(f))
+    let r = UI.with(|u| u.try_borrow_mut().ok()?.as_mut().map(f))?;
+    if DEFERRED_RUN.replace(false) {
+        wake_ui();
+    }
+    Some(r)
 }
 
 /// Open a compose file…: Windows' own Open dialog over the window, on its
@@ -219,31 +316,51 @@ pub fn pick_file(title: &str, filters: &[(String, String)], done: impl FnOnce(Op
     let filters: Vec<(HSTRING, HSTRING)> = filters.iter().map(|(n, p)| (HSTRING::from(n.as_str()), HSTRING::from(p.as_str()))).collect();
     // The dialog's own message loop runs while it is open: it must not run
     // inside with_ui (the window's state borrowed), or every job posted
-    // meanwhile finds the window busy and posts itself again, round and
-    // round. Like tray_menu, it needs only the window's handle.
-    bare_job(move |hwnd| {
-        // SAFETY: on the window's thread, where COM is initialised (run).
-        let path = unsafe { open_dialog(hwnd, &title, &filters) }.ok().flatten();
-        std::thread::spawn(move || done(path));
-    });
+    // meanwhile finds the window busy. Like tray_menu, it needs only the handle.
+    {
+        let mut bare = BARE.lock().unwrap_or_else(PoisonError::into_inner);
+        if bare.len() >= MAX_BARE {
+            return;
+        }
+        bare.push_back(Box::new(move |hwnd| {
+            // SAFETY: on the window's thread, where COM is initialised (run).
+            let path = unsafe { open_dialog(hwnd, &title, &filters) }.ok().flatten();
+            crate::win::spawn_logged("kiri-pick-file", move || done(path));
+        }));
+    }
+    wake_ui();
 }
 
 /// Pick an existing folder (Projects: link / upload folder).
 pub fn pick_folder(title: &str, done: impl FnOnce(Option<std::path::PathBuf>) + Send + 'static) {
     let title = HSTRING::from(title);
-    bare_job(move |hwnd| {
-        let path = unsafe { folder_dialog(hwnd, &title) }.ok().flatten();
-        std::thread::spawn(move || done(path));
-    });
+    {
+        let mut bare = BARE.lock().unwrap_or_else(PoisonError::into_inner);
+        if bare.len() >= MAX_BARE {
+            return;
+        }
+        bare.push_back(Box::new(move |hwnd| {
+            let path = unsafe { folder_dialog(hwnd, &title) }.ok().flatten();
+            crate::win::spawn_logged("kiri-pick-folder", move || done(path));
+        }));
+    }
+    wake_ui();
 }
 
 /// Multi-select existing files (Projects: upload materials).
 pub fn pick_files(title: &str, done: impl FnOnce(Vec<std::path::PathBuf>) + Send + 'static) {
     let title = HSTRING::from(title);
-    bare_job(move |hwnd| {
-        let paths = unsafe { open_dialog_multi(hwnd, &title) }.unwrap_or_default();
-        std::thread::spawn(move || done(paths));
-    });
+    {
+        let mut bare = BARE.lock().unwrap_or_else(PoisonError::into_inner);
+        if bare.len() >= MAX_BARE {
+            return;
+        }
+        bare.push_back(Box::new(move |hwnd| {
+            let paths = unsafe { open_dialog_multi(hwnd, &title) }.unwrap_or_default();
+            crate::win::spawn_logged("kiri-pick-files", move || done(paths));
+        }));
+    }
+    wake_ui();
 }
 
 /// Save-as for `.kirikit` export.
@@ -251,25 +368,23 @@ pub fn pick_save(title: &str, suggested: &str, filters: &[(String, String)], don
     let title = HSTRING::from(title);
     let suggested = HSTRING::from(suggested);
     let filters: Vec<(HSTRING, HSTRING)> = filters.iter().map(|(n, p)| (HSTRING::from(n.as_str()), HSTRING::from(p.as_str()))).collect();
-    bare_job(move |hwnd| {
-        let path = unsafe { save_dialog(hwnd, &title, &suggested, &filters) }.ok().flatten();
-        std::thread::spawn(move || done(path));
-    });
-}
-
-fn bare_job(job: impl FnOnce(HWND) + Send + 'static) {
-    BARE.lock().unwrap_or_else(PoisonError::into_inner).push(Box::new(job));
-    let hwnd = WINDOW.load(Ordering::SeqCst);
-    if hwnd != 0 {
-        // SAFETY: posting to our own window; a closed one just drops it.
-        let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_RUN, WPARAM(0), LPARAM(0)) };
+    {
+        let mut bare = BARE.lock().unwrap_or_else(PoisonError::into_inner);
+        if bare.len() >= MAX_BARE {
+            return;
+        }
+        bare.push_back(Box::new(move |hwnd| {
+            let path = unsafe { save_dialog(hwnd, &title, &suggested, &filters) }.ok().flatten();
+            crate::win::spawn_logged("kiri-pick-save", move || done(path));
+        }));
     }
+    wake_ui();
 }
 
 /// Jobs that need only the window's handle and run outside with_ui (a modal
 /// dialog), on the window's thread.
 type BareJob = Box<dyn FnOnce(HWND) + Send>;
-static BARE: Mutex<Vec<BareJob>> = Mutex::new(Vec::new());
+static BARE: Mutex<VecDeque<BareJob>> = Mutex::new(VecDeque::new());
 
 /// IFileOpenDialog: one existing file on disk, or None when cancelled.
 unsafe fn open_dialog(owner: HWND, title: &HSTRING, filters: &[(HSTRING, HSTRING)]) -> windows::core::Result<Option<std::path::PathBuf>> {
@@ -403,11 +518,17 @@ unsafe fn foreground(hwnd: HWND) {
 /// Shows the window, making its webview the first time. The webview is
 /// made outside the borrow of UI: its callbacks borrow it too.
 fn show() {
-    if let Some(Some(hwnd)) = with_ui(Ui::show) {
-        if let Err(e) = start_webview(hwnd) {
+    if let Some(need_wv) = with_ui(Ui::show)
+        && let Some((hwnd, generation)) = need_wv
+        && let Err(e) = start_webview(hwnd, generation)
+    {
+        crate::serve::log(&format!("webview: {e}"));
+        with_ui(|ui| {
+            ui.webview_failed(generation);
             webview_failed(&e.to_string());
-        }
+        });
     }
+    run_jobs();
 }
 
 /// WebView2 env/controller failed: blank client area otherwise. Server 2016
@@ -429,37 +550,116 @@ Windows Server 2016 / 精简环境默认不带 Microsoft Edge WebView2 Runtime�
 
 impl Ui {
     pub fn eval(&mut self, js: String) {
+        self.eval_keyed(None, js);
+    }
+
+    pub fn eval_keyed(&mut self, key: Option<&'static str>, js: String) {
+        if self.released || !self.started || self.error_page {
+            return;
+        }
         match (&self.webview, self.loaded) {
             (Some(w), true) => {
+                if !is_visible() {
+                    return;
+                }
                 let js = CoTaskMemPWSTR::from(js.as_str());
                 let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
                 // SAFETY: a live webview, on its own thread.
                 let _ = unsafe { w.ExecuteScript(*js.as_ref().as_pcwstr(), &done) };
             }
-            _ => self.pending.push(js),
+            // Only buffer during the brief window after show() has requested a
+            // webview (or while an existing webview navigates to PAGE_URL).
+            _ => self.pending.push(key, js),
         }
     }
 
-    /// Shows the window; the window to make a webview for, the first time.
-    fn show(&mut self) -> Option<HWND> {
+    /// Shows the window; the window to make a webview for (and which one
+    /// it is) when it has none.
+    fn show(&mut self) -> Option<(HWND, u64)> {
+        let was_visible = WINDOW_VISIBLE.swap(true, Ordering::SeqCst);
         // SAFETY: our window, on its thread.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_RESTORE);
             let _ = ShowWindow(self.hwnd, SW_SHOW);
+            if let Some(c) = &self.controller {
+                let _ = c.SetIsVisible(true);
+            }
             foreground(self.hwnd);
             // Opened from the installer's last page (or a launcher), whose
             // own window closes just after this and hands the focus to
             // whatever was behind it: once more, shortly.
             SetTimer(Some(self.hwnd), TIMER_FOREGROUND, 400, None);
         }
-        (!std::mem::replace(&mut self.started, true)).then_some(self.hwnd)
+        if std::mem::replace(&mut self.started, true) {
+            if !was_visible && !in_setup() {
+                crate::engine::window_shown();
+            }
+            return None;
+        }
+        self.released = false;
+        self.error_page = false;
+        WEBVIEW_ACTIVE.store(true, Ordering::SeqCst);
+        self.generation += 1;
+        Some((self.hwnd, self.generation))
     }
 
     pub fn hide(&mut self) {
-        // SAFETY: our window, on its thread.
+        let was_visible = WINDOW_VISIBLE.swap(false, Ordering::SeqCst);
+        // SAFETY: our window and its controller, on their thread.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
+            if let Some(c) = &self.controller {
+                let _ = c.SetIsVisible(false);
+            }
         }
+        self.pending.clear();
+        EVAL_QUEUE.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        if was_visible && !in_setup() {
+            crate::engine::window_hidden();
+        }
+    }
+
+    fn webview_failed(&mut self, generation: u64) {
+        if self.generation != generation {
+            return;
+        }
+        self.drop_webview(true);
+    }
+
+    fn drop_webview(&mut self, close_controller: bool) {
+        WEBVIEW_ACTIVE.store(false, Ordering::SeqCst);
+        let controller = self.controller.take();
+        self.webview = None;
+        self.started = false;
+        self.released = true;
+        self.loaded = false;
+        self.error_page = false;
+        self.pending.clear();
+        EVAL_QUEUE.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        STRING_LOAD.set(false);
+        if close_controller && let Some(c) = controller {
+            // SAFETY: our window's controller, on its thread. Its handlers
+            // find the window busy (with_ui gives None) and do nothing.
+            unsafe {
+                let _ = c.Close();
+            }
+        }
+        // What the page followed (terminals, a log, live figures) goes
+        // with it, as when Linux's window closes.
+        crate::engine::page_gone();
+    }
+
+    /// The window's close button: hidden, as it always was, or (Settings →
+    /// Closing the window → Close) hidden and its webview let go, which ends
+    /// WebView2's processes. The tray icon and the pipe stay; the window
+    /// makes a new webview when it opens again. Setup's page keeps its
+    /// progress in the page, so the window only hides during setup.
+    fn close(&mut self) {
+        self.hide();
+        if in_setup() || crate::engine::prefs_fast()["closeButton"] != "close" {
+            return;
+        }
+        self.drop_webview(true);
     }
 
     pub fn visible(&self) -> bool {
@@ -471,7 +671,9 @@ impl Ui {
     pub fn navigate_main(&mut self) {
         SETUP.store(false, Ordering::SeqCst);
         self.loaded = false;
+        self.error_page = false;
         self.pending.clear();
+        WEBVIEW_ACTIVE.store(true, Ordering::SeqCst);
         if let Some(w) = &self.webview {
             load(w, page_html());
         }
@@ -547,6 +749,8 @@ impl Ui {
 /// sends; `on_tray` each tray command ("start", "stop", "container:<id>").
 pub fn run(show: bool, setup: bool, on_message: impl Fn(String) + 'static, on_tray: impl Fn(&str) + 'static) -> windows::core::Result<()> {
     SETUP.store(setup, Ordering::SeqCst);
+    WINDOW_VISIBLE.store(false, Ordering::SeqCst);
+    WEBVIEW_ACTIVE.store(false, Ordering::SeqCst);
     // SAFETY: once, on the thread that owns the window and the webview.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -574,6 +778,7 @@ pub fn run(show: bool, setup: bool, on_message: impl Fn(String) + 'static, on_tr
     WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
     // The sizes Windows draws at this display's scale: 16 and 32 at 100%.
     let (small, big) = (icon(16), icon(32));
+    TRAY_ICON.set(small);
     // SAFETY: our window; the icons live as long as the process.
     unsafe {
         if let Some(i) = big {
@@ -583,7 +788,20 @@ pub fn run(show: bool, setup: bool, on_message: impl Fn(String) + 'static, on_tr
             SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(i.0 as isize)));
         }
     }
-    UI.with(|u| *u.borrow_mut() = Some(Ui { hwnd, webview: None, controller: None, pending: Vec::new(), loaded: false, started: false, menu: Menu::default(), on_message: Rc::new(on_message) }));
+    UI.with(|u| {
+        *u.borrow_mut() = Some(Ui {
+            hwnd,
+            webview: None,
+            controller: None,
+            pending: crate::ui_queue::PendingScripts::new(),
+            loaded: false,
+            started: false,
+            generation: 0,
+            released: !show,
+            error_page: false,
+            on_message: Rc::new(on_message),
+        })
+    });
     // GUID identity: drop any ghost left by a previous process that was killed
     // mid-rebuild, then add ours. HWND+uID alone cannot remove another process's icon.
     tray_install(hwnd, small);
@@ -613,7 +831,17 @@ pub fn run(show: bool, setup: bool, on_message: impl Fn(String) + 'static, on_tr
             let _ = UnhookWindowsHookEx(HHOOK(hook as _));
         }
     }
-    tray(hwnd, None, NIM_DELETE);
+    tray(hwnd, small, NIM_DELETE);
+    TRAY_ICON.set(None);
+    // SAFETY: icons owned by this function, released once the window loop ends.
+    unsafe {
+        if let Some(i) = small {
+            let _ = DestroyIcon(i);
+        }
+        if let Some(i) = big {
+            let _ = DestroyIcon(i);
+        }
+    }
     Ok(())
 }
 
@@ -697,32 +925,53 @@ thread_local! {
     static TRAY: RefCell<Option<Box<dyn Fn(&str)>>> = const { RefCell::new(None) };
 }
 
-/// Runs queued jobs; if the window is busy (a modal loop inside a call on
-/// it), they wait for the next WM_RUN.
+/// Runs queued jobs and script evals; if `UI` is already borrowed (a nested
+/// COM STA pump inside a call on it), records `DEFERRED_RUN` so `with_ui`
+/// posts a single `WM_RUN` once its `RefMut` drops instead of busy-spinning.
 fn run_jobs() {
+    EVAL_QUEUE.lock().unwrap_or_else(PoisonError::into_inner).ack_wake();
     // Taken out of the queue before each runs: a dialog's own loop that
     // calls this again finds them gone.
     loop {
-        let Some(bare) = BARE.lock().unwrap_or_else(PoisonError::into_inner).pop() else { break };
+        let Some(bare) = BARE.lock().unwrap_or_else(PoisonError::into_inner).pop_front() else { break };
         bare(HWND(WINDOW.load(Ordering::SeqCst) as _));
     }
-    let jobs = std::mem::take(&mut *JOBS.lock().unwrap_or_else(PoisonError::into_inner));
-    let mut jobs = jobs.into_iter();
-    while let Some(job) = jobs.next() {
+    let mut jobs = std::mem::take(&mut *JOBS.lock().unwrap_or_else(PoisonError::into_inner));
+    while let Some(job) = jobs.pop_front() {
         let busy = UI.with(|u| u.try_borrow_mut().is_err());
         if busy {
             let mut q = JOBS.lock().unwrap_or_else(PoisonError::into_inner);
             let later = std::mem::take(&mut *q);
-            q.push(job);
+            q.push_back(job);
             q.extend(jobs);
             q.extend(later);
-            drop(q);
-            let hwnd = WINDOW.load(Ordering::SeqCst);
-            // SAFETY: posting to our own window.
-            let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_RUN, WPARAM(0), LPARAM(0)) };
+            while q.len() > MAX_JOBS {
+                q.pop_front();
+            }
+            DEFERRED_RUN.set(true);
             return;
         }
         with_ui(job);
+    }
+    if !WEBVIEW_ACTIVE.load(Ordering::Acquire) {
+        EVAL_QUEUE.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        return;
+    }
+    if !is_visible() {
+        return;
+    }
+    if UI.with(|u| u.try_borrow_mut().is_err()) {
+        DEFERRED_RUN.set(true);
+        return;
+    }
+    let mut scripts = Vec::new();
+    EVAL_QUEUE.lock().unwrap_or_else(PoisonError::into_inner).drain_into(&mut scripts);
+    if !scripts.is_empty() {
+        with_ui(|ui| {
+            for (key, js) in scripts {
+                ui.eval_keyed(key, js);
+            }
+        });
     }
 }
 
@@ -842,8 +1091,8 @@ fn tray_tr(en: &str) -> String {
 /// The tray's right-click menu, as the Mac's menu bar menu: the VM's state,
 /// running containers (click one to open it), Start/Stop, Quit.
 fn tray_menu(hwnd: HWND) {
-    let mut menu = Menu::default();
-    with_ui(|ui| menu = ui.menu.clone());
+    let menu = TRAY_MENU.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let prefs = crate::engine::prefs_fast();
     let vm = if menu.vm.is_empty() { "…".to_owned() } else { tray_tr(&menu.vm) };
     // SAFETY: a popup menu made, shown and destroyed here, for our window.
     unsafe {
@@ -875,7 +1124,12 @@ fn tray_menu(hwnd: HWND) {
             ID_START => tray_cmd("start"),
             ID_STOP => tray_cmd("stop"),
             ID_UPDATE => tray_cmd("update"),
-            ID_QUIT => PostQuitMessage(0),
+            ID_QUIT => {
+                if prefs["stopOnQuit"] == true {
+                    crate::engine::stop();
+                }
+                PostQuitMessage(0);
+            }
             n if n >= ID_CONTAINER => {
                 if let Some((id, _)) = menu.running.get(n - ID_CONTAINER) {
                     show();
@@ -907,7 +1161,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
         }
         WM_SIZE => with_ui_soon(|ui| ui.resize()),
-        WM_CLOSE => with_ui_soon(Ui::hide),
+        WM_CLOSE => with_ui_soon(Ui::close),
         WM_TRAY => match (lparam.0 & 0xffff) as u32 {
             WM_LBUTTONUP => {
                 if with_ui(|ui| ui.visible()) == Some(true) {
@@ -938,50 +1192,77 @@ fn data_dir() -> HSTRING {
     HSTRING::from(dir.as_os_str())
 }
 
-fn start_webview(hwnd: HWND) -> windows::core::Result<()> {
+fn start_webview(hwnd: HWND, generation: u64) -> windows::core::Result<()> {
     let env_done = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env: Option<ICoreWebView2Environment>| {
-        if let Err(e) = result {
-            webview_failed(&e.to_string());
-            return Ok(());
+        if let Err(e) = &result {
+            crate::serve::log(&format!("webview environment: {e}"));
+            with_ui_soon(move |ui| {
+                ui.webview_failed(generation);
+                webview_failed(&e.to_string());
+            });
+            return result;
         }
         let Some(env) = env else {
-            webview_failed("CreateCoreWebView2Environment returned no environment");
+            with_ui_soon(move |ui| {
+                ui.webview_failed(generation);
+                webview_failed("CreateCoreWebView2Environment returned no environment");
+            });
             return Ok(());
         };
         let env_for_page = env.clone();
         let ctl_done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, ctl: Option<ICoreWebView2Controller>| {
-            if let Err(e) = result {
-                webview_failed(&e.to_string());
-                return Ok(());
+            if let Err(e) = &result {
+                crate::serve::log(&format!("webview controller: {e}"));
+                with_ui_soon(move |ui| {
+                    ui.webview_failed(generation);
+                    webview_failed(&e.to_string());
+                });
+                return result;
             }
-            match ctl {
-                Some(ctl) => {
-                    if let Err(e) = webview_ready(hwnd, &env_for_page, ctl) {
-                        webview_failed(&e.to_string());
-                    }
-                }
-                None => webview_failed("CreateCoreWebView2Controller returned no controller"),
+            let Some(ctl) = ctl else {
+                with_ui_soon(move |ui| {
+                    ui.webview_failed(generation);
+                    webview_failed("CreateCoreWebView2Controller returned no controller");
+                });
+                return Ok(());
+            };
+            if let Err(e) = webview_ready(hwnd, generation, &env_for_page, ctl) {
+                crate::serve::log(&format!("webview: {e}"));
+                with_ui_soon(move |ui| {
+                    ui.webview_failed(generation);
+                    webview_failed(&e.to_string());
+                });
             }
             Ok(())
         }));
         // SAFETY: our window, on its thread.
-        if let Err(e) = unsafe { env.CreateCoreWebView2Controller(hwnd, &ctl_done) } {
-            webview_failed(&e.to_string());
+        let r = unsafe { env.CreateCoreWebView2Controller(hwnd, &ctl_done) };
+        if let Err(e) = &r {
+            with_ui_soon(move |ui| {
+                ui.webview_failed(generation);
+                webview_failed(&e.to_string());
+            });
         }
-        Ok(())
+        r
     }));
     // SAFETY: creates the environment; the handler runs on this thread's loop.
     unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &data_dir(), None, &env_done) }
 }
 
-fn webview_ready(hwnd: HWND, env: &ICoreWebView2Environment, ctl: ICoreWebView2Controller) -> windows::core::Result<()> {
+fn webview_ready(hwnd: HWND, generation: u64, env: &ICoreWebView2Environment, ctl: ICoreWebView2Controller) -> windows::core::Result<()> {
+    // Closed while WebView2 was making it: not wanted any more. A busy
+    // window (None) is one still showing, so it keeps the webview.
+    if with_ui(|ui| ui.started && ui.generation == generation) == Some(false) {
+        // SAFETY: the new controller, on the window's thread.
+        return unsafe { ctl.Close() };
+    }
     // SAFETY: the new controller and its webview, on the window's thread.
     unsafe {
         let mut r = RECT::default();
         let _ = GetClientRect(hwnd, &mut r);
         ctl.SetBounds(r)?;
         set_backdrop(&ctl, windows_dark());
-        ctl.SetIsVisible(true)?;
+        ctl.SetIsVisible(is_visible())?;
         // Block dropping files or links onto the window: that is the only way
         // foreign content could load into the page and reach the host commands.
         if let Ok(c4) = ctl.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller4>() {
@@ -999,7 +1280,7 @@ fn webview_ready(hwnd: HWND, env: &ICoreWebView2Environment, ctl: ICoreWebView2C
             Ok(()) => load(&wv, page_html()),
             Err(e) => show_error(&wv, &format!("the page's address could not be set up: {e}")),
         }
-        let theme = crate::engine::prefs()["theme"].as_str().unwrap_or("").to_owned();
+        let theme = crate::engine::prefs_fast()["theme"].as_str().unwrap_or("").to_owned();
         with_ui(|ui| {
             ui.controller = Some(ctl.clone());
             ui.webview = Some(wv);
@@ -1030,6 +1311,10 @@ thread_local! {
 fn load(wv: &ICoreWebView2, html: String) {
     SERVED.with(|s| *s.borrow_mut() = Rc::from(html.into_bytes()));
     SHOWING_ERROR.set(false);
+    with_ui(|ui| {
+        ui.error_page = false;
+        WEBVIEW_ACTIVE.store(true, Ordering::SeqCst);
+    });
     // SAFETY: a live webview, on its own thread.
     if let Err(e) = unsafe { wv.Navigate(&HSTRING::from(crate::page::PAGE_URL)) } {
         show_error(wv, &format!("going to the page failed: {e}"));
@@ -1039,6 +1324,13 @@ fn load(wv: &ICoreWebView2, html: String) {
 /// The window says why its page did not load, and the log has it too.
 fn show_error(wv: &ICoreWebView2, reason: &str) {
     crate::serve::log(&format!("window: the page did not load: {reason}"));
+    with_ui(|ui| {
+        ui.loaded = false;
+        ui.error_page = true;
+        ui.pending.clear();
+        WEBVIEW_ACTIVE.store(false, Ordering::SeqCst);
+    });
+    EVAL_QUEUE.lock().unwrap_or_else(PoisonError::into_inner).clear();
     if SHOWING_ERROR.replace(true) {
         return;
     }
@@ -1171,6 +1463,32 @@ unsafe fn serve_page(wv: &ICoreWebView2, env: &ICoreWebView2Environment) -> wind
             })),
             &mut token,
         )?;
+        wv.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(|_, args: Option<ICoreWebView2ProcessFailedEventArgs>| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(a) = args {
+                    let _ = a.ProcessFailedKind(&mut kind);
+                }
+                let fatal = matches!(
+                    kind,
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                        | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                        | COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED
+                );
+                crate::serve::log(&format!("window: WebView2 process failed (kind {}, fatal={fatal})", kind.0));
+                if fatal {
+                    let close_ctl = kind != COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+                    with_ui_soon(move |ui| {
+                        ui.drop_webview(close_ctl);
+                        if is_visible() {
+                            Handle.run(|_| show());
+                        }
+                    });
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
         wv.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(|sender: Option<ICoreWebView2>, args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
                 let (Some(wv), Some(args)) = (sender, args) else { return Ok(()) };
@@ -1189,7 +1507,8 @@ unsafe fn serve_page(wv: &ICoreWebView2, env: &ICoreWebView2Environment) -> wind
                     if crate::page::from_page(&source) {
                         with_ui(|ui| {
                             ui.loaded = true;
-                            for js in std::mem::take(&mut ui.pending) {
+                            ui.error_page = false;
+                            for js in ui.pending.drain() {
                                 ui.eval(js);
                             }
                         });
@@ -1224,10 +1543,24 @@ fn set_backdrop(ctl: &ICoreWebView2Controller, dark: bool) {
 }
 
 fn windows_dark() -> bool {
-    let mut cmd = crate::win::tool("reg");
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-    let out = cmd.args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"]).output();
-    out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("0x0"))
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0".encode_utf16().collect();
+    let val: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+    let mut light: u32 = 1;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: valid NUL-terminated UTF-16 registry subkey/value and 4-byte DWORD output buffer.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut light).cast(),
+            &mut size,
+        )
+    };
+    status == 0 && light == 0
 }
 
 /// Opens a link in the default browser.
@@ -1551,5 +1884,212 @@ mod tests {
         assert!(log.contains("the page did not load: a reason for the test"), "not in the log: {log}");
         // The error page can't reach the host commands.
         assert_eq!(eval(&wv, "location.href"), "\"about:blank\"");
+    }
+
+    fn process_commit_bytes() -> usize {
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: queries current process memory counters into a zeroed struct.
+        unsafe {
+            let mut pmc: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+            pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+            let ok = K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut pmc).cast(), pmc.cb);
+            assert_ne!(ok, 0, "K32GetProcessMemoryInfo failed");
+            pmc.PrivateUsage
+        }
+    }
+
+    /// Regression & stress test for #1009 on real Win32 window message queues:
+    /// 1. `--background` mode (`WEBVIEW_ACTIVE == false`, `WINDOW_VISIBLE == false`):
+    ///    25,000 `lists`/`vm`/`state` emits (~5 GiB cumulative) drop immediately
+    ///    with 0 bytes queued, 0 `WM_RUN` messages posted, and flat commit charge.
+    /// 2. Stalled Win32 UI thread (`WINDOW_VISIBLE == true`, `WEBVIEW_ACTIVE == true`,
+    ///    `HWND` NOT pumping messages across >25,000 emits — past Windows' 10,000
+    ///    `PostMessageW` cap): `EVAL_QUEUE` coalesces replaceable snapshots to 1 copy
+    ///    each, posts only 1 `WM_RUN` message, caps streaming `logs` strictly, keeps
+    ///    process commit charge flat, and avoids `UI` borrow re-entrancy spin.
+    #[test]
+    fn win32_background_and_stalled_hwnd_stress_keeps_commit_bounded() {
+        use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
+        // SAFETY: creates a real Win32 window on this test thread without pumping messages.
+        let hwnd = unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let instance = GetModuleHandleW(None).unwrap();
+            let class_name = w!("KiriWin1009Stress");
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(window_proc),
+                hInstance: instance.into(),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&class);
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class_name,
+                w!("Kiri 1009 Stress"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                400,
+                300,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )
+            .unwrap()
+        };
+
+        WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
+        WINDOW_VISIBLE.store(false, Ordering::SeqCst);
+        WEBVIEW_ACTIVE.store(false, Ordering::SeqCst);
+        EVAL_QUEUE.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        JOBS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        UI.with(|u| {
+            *u.borrow_mut() = Some(Ui {
+                hwnd,
+                webview: None,
+                controller: None,
+                pending: crate::ui_queue::PendingScripts::new(),
+                loaded: false,
+                started: false,
+                generation: 0,
+                released: true,
+                error_page: false,
+                on_message: Rc::new(|_| {}),
+            });
+        });
+
+        let payload_200k = "x".repeat(200 * 1024);
+        let before_bg = process_commit_bytes();
+
+        // Phase 1: `--background` mode — 25,000 ~200 KiB emits (~5 GiB cumulative).
+        for i in 0..25_000 {
+            crate::engine::emit_coalesced(
+                "lists",
+                format!("{{\"seq\":{i},\"containers\":[\"{payload_200k}\"],\"type\":\"lists\"}}"),
+            );
+            crate::engine::emit_coalesced("vm", r#"{"type":"vm","awake":true,"used_mib":512}"#.to_owned());
+            crate::engine::emit_coalesced("state", r#"{"type":"state","state":"running"}"#.to_owned());
+        }
+        assert_eq!(EVAL_QUEUE.lock().unwrap().total_bytes(), 0, "--background mode must queue 0 bytes");
+        UI.with(|u| assert_eq!(u.borrow().as_ref().unwrap().pending.total_bytes(), 0));
+        let mut msg = MSG::default();
+        // SAFETY: peeks WM_RUN on our own test window.
+        let had_wm_run = unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_RUN, WM_RUN, PM_REMOVE).as_bool() };
+        assert!(!had_wm_run, "--background mode must not post WM_RUN on emit");
+        let after_bg_commit = process_commit_bytes();
+        // 25,000 * 200 KiB = ~5 GiB of emitted payloads; even when parallel tests
+        // (e.g. assemble::tests) allocate in the same test runner process, commit
+        // remains orders of magnitude below the multi-GiB leak (< 128 MiB).
+        assert!(
+            after_bg_commit.saturating_sub(before_bg) < 128 * 1024 * 1024,
+            "--background commit leaked: before={} after={}",
+            before_bg,
+            after_bg_commit
+        );
+
+        // Phase 2: Window visible + WebView active, while Win32 UI thread is completely stalled
+        // (not pumping messages across >25,000 emits, well past Win32's 10,000 message limit).
+        WINDOW_VISIBLE.store(true, Ordering::SeqCst);
+        WEBVIEW_ACTIVE.store(true, Ordering::SeqCst);
+        with_ui(|ui| {
+            ui.started = true;
+            ui.released = false;
+        });
+
+        let before_stalled = process_commit_bytes();
+        let log_chunk = "L".repeat(8 * 1024);
+        for i in 0..25_000 {
+            crate::engine::emit(format!("{{\"containers\":[\"{payload_200k}\"],\"seq\":{i},\"type\":\"lists\"}}"));
+            crate::engine::emit_coalesced("vm", format!("{{\"type\":\"vm\",\"used_mib\":{i}}}"));
+            crate::engine::emit_coalesced("state", r#"{"type":"state","state":"running"}"#.to_owned());
+            if i < 2_000 {
+                crate::engine::emit(format!("{{\"id\":\"c1\",\"parts\":[\"{log_chunk}\"],\"type\":\"logs\"}}"));
+            }
+            if i % 100 == 0 {
+                Handle.set_menu(Menu {
+                    vm: "Running".into(),
+                    running: vec![("c1".into(), "web".into())],
+                });
+            }
+        }
+
+        let queued_bytes = EVAL_QUEUE.lock().unwrap().total_bytes();
+        assert!(
+            queued_bytes <= crate::ui_queue::MAX_STREAM_BYTES + 512 * 1024,
+            "stalled EvalQueue exceeded cap: {queued_bytes} bytes"
+        );
+        let stalled_commit = process_commit_bytes();
+        // Parallel tests in the 32-thread `kiri-win` runner spawn `docker compose`
+        // subprocesses and YAML buffers concurrently, while >5 GiB of stalled emits
+        // would leak multiple GiB if unbounded; `< 256 MiB` plus `queued_bytes` above
+        // proves no unbounded HWND/EvalQueue growth.
+        assert!(
+            stalled_commit.saturating_sub(before_stalled) < 256 * 1024 * 1024,
+            "stalled HWND commit leaked across ~5 GiB of emits: before={} stalled={}",
+            before_stalled,
+            stalled_commit
+        );
+        eprintln!(
+            "[#1009 Win32 commit proof] before_bg={} KiB, after_bg={} KiB, stalled={} KiB (queued={} KiB for >10 GiB cumulative emits)",
+            before_bg >> 10,
+            after_bg_commit >> 10,
+            stalled_commit >> 10,
+            queued_bytes >> 10
+        );
+
+        // Count WM_RUN messages posted to HWND: wake coalescing must post exactly 1!
+        let mut wm_run_count = 0usize;
+        // SAFETY: peeks our test window's message queue.
+        unsafe {
+            while PeekMessageW(&mut msg, Some(hwnd), WM_RUN, WM_RUN, PM_REMOVE).as_bool() {
+                wm_run_count += 1;
+            }
+        }
+        assert_eq!(wm_run_count, 1, "expected exactly 1 coalesced WM_RUN wakeup, got {wm_run_count}");
+
+        // Phase 3: Re-entrant run_jobs() while UI is mutably borrowed must NOT post WM_RUN in a spin loop.
+        Handle.run(|_| {});
+        // Consume the single wakeup posted by Handle.run.
+        unsafe {
+            while PeekMessageW(&mut msg, Some(hwnd), WM_RUN, WM_RUN, PM_REMOVE).as_bool() {}
+        }
+        UI.with(|u| {
+            let _hold = u.borrow_mut();
+            run_jobs();
+            // While _hold is active, run_jobs must set DEFERRED_RUN without posting WM_RUN!
+            let spun = unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_RUN, WM_RUN, PM_REMOVE).as_bool() };
+            assert!(!spun, "re-entrant run_jobs() must not re-post WM_RUN while UI is borrowed");
+            assert!(DEFERRED_RUN.get(), "DEFERRED_RUN must be set when UI is busy");
+        });
+        // Next with_ui call clears DEFERRED_RUN and posts a single WM_RUN, then run_jobs drains everything.
+        with_ui(|_| {});
+        run_jobs();
+        assert_eq!(EVAL_QUEUE.lock().unwrap().total_bytes(), 0);
+        UI.with(|u| {
+            assert!(
+                u.borrow().as_ref().unwrap().pending.total_bytes() <= crate::ui_queue::MAX_PENDING_BYTES,
+                "Ui::pending must respect MAX_PENDING_BYTES"
+            );
+        });
+
+        // Phase 4: Hiding the window clears Ui::pending and EVAL_QUEUE immediately.
+        with_ui(Ui::hide);
+        assert!(!is_visible());
+        UI.with(|u| assert_eq!(u.borrow().as_ref().unwrap().pending.total_bytes(), 0));
+        assert_eq!(EVAL_QUEUE.lock().unwrap().total_bytes(), 0);
+
+        // Cleanup test window and static state.
+        WEBVIEW_ACTIVE.store(false, Ordering::SeqCst);
+        WINDOW_VISIBLE.store(false, Ordering::SeqCst);
+        WINDOW.store(0, Ordering::SeqCst);
+        UI.with(|u| *u.borrow_mut() = None);
+        EVAL_QUEUE.lock().unwrap().clear();
+        JOBS.lock().unwrap().clear();
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }

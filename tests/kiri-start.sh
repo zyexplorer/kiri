@@ -24,7 +24,7 @@ kiri_seed_images alpine:3.24 || echo "an image could not be fetched"
 # shellcheck disable=SC2016
 $D run --rm -v "$DIR/contrib/wsl/kiri-linux/kiri-start:/usr/local/bin/kiri-start:ro" alpine:3.24 sh -c '
   apk add -q python3 >/dev/null 2>&1 || { echo "FAIL: no python3"; exit 1; }
-  # MODE: up (socket after 0.5 s), nosocket, exits.
+  # MODE: up (socket after 0.5 s), nosocket, exits, sockexit (binds socket then exits).
   cat >/usr/local/bin/kiri <<"K"
 #!/usr/bin/python3
 import os, signal, socket, sys, time
@@ -33,6 +33,10 @@ open("/tmp/launches", "a").write("%d\n" % os.getpid())
 mode = open("/tmp/mode").read().strip()
 if mode == "exits": sys.exit(1)
 s = "/var/lib/kiri-daemon/.kiri/run/docker.sock"
+if mode == "sockexit":
+    os.makedirs(os.path.dirname(s), exist_ok=True)
+    l = socket.socket(socket.AF_UNIX); l.bind(s); l.listen(8)
+    sys.exit(1)
 def term(*_):
     if os.path.exists(s): os.remove(s)
     time.sleep(int(open("/tmp/stopwait").read()) if os.path.exists("/tmp/stopwait") else 4); sys.exit(0)
@@ -47,9 +51,24 @@ K
   S=/var/lib/kiri-daemon/.kiri/run/docker.sock
   daemons() { pgrep -f "/usr/local/bin/[k]iri daemon"; }
   fail=0
+  # Probe failures must not prevent ordinary containers starting.
+  cat >/usr/local/bin/modprobe <<"M"
+#!/bin/sh
+for arg; do mod=$arg; done
+echo "$mod" >>/tmp/modules
+exit 1
+M
+  chmod 755 /usr/local/bin/modprobe
+  expected=
+  if [ ! -c /dev/kvm ]; then
+    if grep -qw vmx /proc/cpuinfo; then expected=kvm_intel
+    elif grep -qw svm /proc/cpuinfo; then expected=kvm_amd
+    fi
+  fi
   echo up >/tmp/mode
   for n in 1 2 3 4; do { sh /usr/local/bin/kiri-start >/tmp/out$n 2>&1; echo $? >/tmp/code$n; } & done
   wait
+  [ "$(cat /tmp/modules 2>/dev/null)" = "$expected" ] || { echo "FAIL: unexpected KVM module probes"; fail=1; }
   [ "$(wc -l </tmp/launches)" -eq 1 ] || { echo "FAIL: $(wc -l </tmp/launches) daemons started"; fail=1; }
   [ "$(cat /tmp/code* | tr -d "\n")" = 0000 ] || { echo "FAIL: four at once: exit codes $(cat /tmp/code* | tr "\n" " ")"; cat /tmp/out*; fail=1; }
   pid=$(daemons | head -1)
@@ -92,5 +111,9 @@ K
   echo exits >/tmp/mode
   sh /usr/local/bin/kiri-start 2>/tmp/err; code=$?
   [ $code = 2 ] && grep -q "exited as it started" /tmp/err || { echo "FAIL: a daemon that exits: exit $code, $(cat /tmp/err)"; fail=1; }
-  [ $fail = 0 ] && echo "ok: one daemon for four starts; a start while it stops, and --restart (a slow stop too), start a new one; no socket is exit 1, one that exits is exit 2"
+  # A daemon that binds its socket and immediately exits: exit 2, dead socket removed.
+  echo sockexit >/tmp/mode
+  sh /usr/local/bin/kiri-start 2>/tmp/err; code=$?
+  [ $code = 2 ] && [ ! -e $S ] && grep -q "exited as it started" /tmp/err || { echo "FAIL: a daemon that binds its socket then exits: exit $code, sock=$(ls -l $S 2>&1), $(cat /tmp/err)"; fail=1; }
+  [ $fail = 0 ] && echo "ok: one daemon for four starts; a start while it stops, and --restart (a slow stop too), start a new one; no socket is exit 1, one that exits (before or after binding its socket) is exit 2"
   exit $fail'

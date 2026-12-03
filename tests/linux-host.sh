@@ -16,11 +16,13 @@ N=${N:-kiri-linux-host}
 kiri_seed_images alpine:latest || echo "linux-host: alpine could not be fetched"
 $D rm -f "$N" >/dev/null 2>&1
 $D run -d --name "$N" --privileged --tmpfs /run -v "$N":/var/lib/kiri -v "$N"-store:/root/.local/share/kiri \
-  -v "$BIN:/opt/kiri:ro" alpine sh -c 'apk add -q docker-cli curl python3 >/dev/null 2>&1; exec /opt/kiri/kiri daemon' >/dev/null
+  -v "$BIN:/opt/kiri:ro" -v "$(cd "$(dirname "$0")" && pwd)/lib/registry-certs.sh:/registry-certs.sh:ro" \
+  alpine sh -c 'apk add -q docker-cli curl python3 openssl >/dev/null 2>&1; sh /registry-certs.sh; exec /opt/kiri/kiri daemon' >/dev/null
 # Up to 3 minutes: the container installs its tools with apk first, which can take over a minute.
 up() { for _ in $(seq 180); do $D exec "$N" sh -c 'DOCKER_HOST=unix:///root/.kiri/run/docker.sock docker version' >/dev/null 2>&1 && break; sleep 1; done; }
 up
 $D cp "$(dirname "$0")/testcontainers-api.py" "$N":/testcontainers-api.py >/dev/null
+$D cp "$(dirname "$0")/archive-directory-contents.py" "$N":/archive-directory-contents.py >/dev/null
 $D cp "$(dirname "$0")/lib/images.sh" "$N":/images.sh >/dev/null
 $D exec -e KIRI_TEST_REGISTRY="$KIRI_REG" "$N" sh -c '. /images.sh; export DOCKER_HOST=unix:///root/.kiri/run/docker.sock; kiri_seed_images $KIRI_IMAGES_LINUX_HOST' ||
   echo "linux-host: an image could not be fetched; the checks that run it will fail"
@@ -47,6 +49,12 @@ else
 fi
 t run "3." "docker run --rm alpine cat /etc/alpine-release"
 t home "/root" "docker run --rm alpine sh -c 'echo \$HOME'"
+t container-marker "regular empty file 755 0:0" "docker run --rm alpine stat -c '%F %a %u:%g' /.dockerenv"
+t container-marker-nonroot "marker-ok" "docker run --rm -u 1000 alpine sh -c 'test -f /.dockerenv && test -r /.dockerenv && test ! -s /.dockerenv && echo marker-ok'"
+t container-marker-readonly "marker-ok" "docker run --rm --read-only alpine sh -c 'test -f /.dockerenv && test ! -s /.dockerenv && echo marker-ok'"
+t container-marker-readonly-nonroot "marker-ok" "docker run --rm --read-only -u 1000 alpine sh -c 'test -f /.dockerenv && test -r /.dockerenv && test ! -s /.dockerenv && echo marker-ok'"
+t container-marker-restart "marker-ok" "docker rm -f lh-marker >/dev/null 2>&1; docker run --name lh-marker alpine sh -c 'test -f /.dockerenv && test ! -s /.dockerenv && echo marker-ok' >/dev/null && docker start -a lh-marker; docker rm -f lh-marker >/dev/null"
+t container-marker-link "link-ok" "docker rm -f lh-marker >/dev/null 2>&1; docker run --name lh-marker alpine sh -c 'rm /.dockerenv && ln -s /outside/marker /.dockerenv' && docker commit lh-marker kiri-test/marker-link >/dev/null && docker run --rm kiri-test/marker-link sh -c 'test -L /.dockerenv && test ! -e /outside' && test ! -e /outside && echo link-ok; docker rm -f lh-marker >/dev/null; docker rmi kiri-test/marker-link >/dev/null 2>&1"
 t internet "Example Domain" "docker run --rm alpine wget -qO- -T 10 http://example.com"
 t port "Welcome to nginx" "docker run -d --name web -p 18081:80 nginx:alpine >/dev/null; for i in \$(seq 30); do curl -s localhost:18081 && break; sleep 0.3; done"
 t exec "nginx version" "docker exec web nginx -v"
@@ -55,6 +63,9 @@ t port-inspect '{"80/tcp":[{"HostIp":"","HostPort":"18081"}]}' "docker inspect -
 # KIRI_TEST_REGISTRY, which serves Docker Hub's official images as they are.
 t distribution '"mediaType":"application/vnd.oci.image.index.v1+json"' "curl -s --unix-socket /root/.kiri/run/docker.sock http://d/v1.47/distribution/$KIRI_REG/alpine:3.21/json"
 t distribution-missing "404" "curl -s -o /dev/null -w '%{http_code}' --unix-socket /root/.kiri/run/docker.sock http://d/v1.47/distribution/$KIRI_REG/no-such-image-kiri-test/json"
+# An engine in a container may not load AppArmor policy: it says so once
+# and its containers start as before, unconfined.
+t apparmor-in-container "absent ran" "docker info --format '{{.SecurityOptions}}' | grep -q apparmor && printf 'listed ' || printf 'absent '; docker run --rm --security-opt apparmor=kiri-no-such-profile alpine echo ran"
 # A copy into a created container, then its start, mounts the same upper
 # dir twice in a row: kernels with overlayfs index on (Arch) refused the
 # second with EBUSY (#227). A renamed directory must survive a commit.
@@ -87,19 +98,52 @@ t failed-start-frees-root "gone mounts=0" "docker rm -f kiri-badsysctl >/dev/nul
 t failed-start-no-dns "none" "docker network create kiri-dnsfail >/dev/null 2>&1; docker rm -f kiri-dnsbad >/dev/null 2>&1; docker run -d --name kiri-dnsbad --network kiri-dnsfail --sysctl net.ipv4.kiri_no_such_key=1 alpine sleep 60 >/dev/null 2>&1; docker run --rm --network kiri-dnsfail alpine sh -c 'nslookup kiri-dnsbad 2>&1 | grep -qE \"^Address: [0-9.]+\$\" && echo answered || echo none'; docker rm -f kiri-dnsbad >/dev/null 2>&1; docker network rm kiri-dnsfail >/dev/null"
 t cp-stopped-unmounts "after=0" "id=\$(docker create alpine true); docker cp /etc/hostname \$id:/f >/dev/null; for i in \$(seq 20); do [ \$($mounts) = 0 ] && break; sleep 0.1; done; echo after=\$($mounts); docker rm \$id >/dev/null"
 t commit-renamed-dir "kept" "docker rm -f kiri-rename >/dev/null 2>&1; docker run --name kiri-rename alpine mv /etc/apk /etc/apk2; docker commit kiri-rename kiri-rename-test >/dev/null; docker rm -f kiri-rename >/dev/null; docker run --rm kiri-rename-test sh -c 'test -f /etc/apk2/repositories && echo kept'; docker rmi kiri-rename-test >/dev/null"
+t diff-no-marker "marker lines: 0" "docker rm -f lh-mkr >/dev/null 2>&1; docker run --name lh-mkr alpine sh -c 'echo hi > /added' && echo marker lines: \$(docker diff lh-mkr | grep -c dockerenv)"
+t export-has-marker ".dockerenv" "docker export lh-mkr | tar -t | grep -Fx .dockerenv"
+t commit-no-marker "clean" "docker commit lh-mkr kiri-test/marker-committed:1 >/dev/null && docker save kiri-test/marker-committed:1 | python3 -c 'import io, sys, tarfile
+names = []
+image = tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read()))
+for blob in filter(tarfile.TarInfo.isfile, image):
+    try:
+        names += tarfile.open(fileobj=image.extractfile(blob)).getnames()
+    except tarfile.TarError:
+        pass
+print(\"clean\" if \"added\" in names and not {\".dockerenv\", \"./.dockerenv\"} & set(names) else names)'; docker rm -f lh-mkr >/dev/null; docker rmi kiri-test/marker-committed:1 >/dev/null 2>&1"
+# A layer whose directory has empty size, uid and gid fields: Docker reads an
+# empty number as 0 (#618, mcr.microsoft.com/azure-messaging/servicebus-emulator).
+$D cp "$(dirname "$0")/lib/tar-empty-numbers.py" "$N":/tar-empty-numbers.py >/dev/null
+t import-empty-numbers "ok 0:0" "id=\$(docker create alpine true); docker export \$id | python3 /tar-empty-numbers.py | docker import - kiri-test/empty-numbers:1 >/dev/null && docker run --rm kiri-test/empty-numbers:1 sh -c 'cat /empty-numbers/ok; stat -c %u:%g /empty-numbers' | tr '\\n' ' '; docker rm \$id >/dev/null; docker rmi kiri-test/empty-numbers:1 >/dev/null 2>&1"
 # A container and an exec each lead their own session, so killpg from inside
 # never reaches the daemon (#191).
 t session-own "SID=1" "docker run --rm alpine sh -c 'echo SID=\$(cut -d\" \" -f6 /proc/1/stat)'"
 t exec-session-own "own" "docker exec web sh -c 's=\$(cut -d\" \" -f6 /proc/\$\$/stat); [ \"\$s\" = \"\$\$\" ] && echo own || echo \"session \$s\"'"
 t cp "copied" "echo copied > /tmp/x && docker cp /tmp/x web:/tmp/x && docker exec web cat /tmp/x"
+# PUT /containers/{id}/archive and docker cp keep the archive's owners without
+# copyUIDGID (-a), as Docker does (#594), and lchown symlinks without touching
+# their targets; with -a (copyUIDGID), entries are chowned to Config.User when set.
+t cp-in-keeps-owner "1234 1235 600 key" "rm -rf /tmp/cpo && mkdir -p /tmp/cpo && printf key > /tmp/cpo/owned.pem && chmod 600 /tmp/cpo/owned.pem && chown 1234:1235 /tmp/cpo/owned.pem && tar -C /tmp/cpo -cf - owned.pem | docker cp - web:/tmp/ && echo \$(docker exec web stat -c '%u %g %a' /tmp/owned.pem) \$(docker exec -u 1234 web cat /tmp/owned.pem)"
+t cp-in-keeps-dir-and-symlink-owner "dir=1234:1235:750 link=1234:1235 over=1234:1235:regular file targets=0:0:0:0" "mkdir -p /tmp/cpo/owned-dir && chmod 750 /tmp/cpo/owned-dir && ln -sf /etc/hostname /tmp/cpo/owned-link && printf new > /tmp/cpo/owned-over && chmod 640 /tmp/cpo/owned-over && chown -Rh 1234:1235 /tmp/cpo && docker exec web ln -sf /etc/alpine-release /tmp/owned-over && tar -C /tmp/cpo -cf - owned-dir owned-link owned-over | curl -s --unix-socket /root/.kiri/run/docker.sock -X PUT --data-binary @- 'http://d/v1.47/containers/web/archive?path=/tmp' && docker exec web sh -c 'echo \"dir=\$(stat -c %u:%g:%a /tmp/owned-dir) link=\$(stat -c %u:%g /tmp/owned-link) over=\$(stat -c %u:%g:%F /tmp/owned-over) targets=\$(stat -c %u:%g /etc/hostname):\$(stat -c %u:%g /etc/alpine-release)\"'"
+t cp-in-copy-uidgid "no-a=1234:1235 with-a=1000:1000 default-a=1234:1235" "docker rm -f cpu >/dev/null 2>&1; docker run -d --name cpu -u 1000:1000 alpine sleep 120 >/dev/null && tar -C /tmp/cpo -cf - owned.pem | docker cp - cpu:/tmp/ && docker cp -a /tmp/x cpu:/tmp/x && tar -C /tmp/cpo -cf - owned.pem | docker cp -a - web:/tmp/ && echo \"no-a=\$(docker exec cpu stat -c %u:%g /tmp/owned.pem) with-a=\$(docker exec cpu stat -c %u:%g /tmp/x) default-a=\$(docker exec web stat -c %u:%g /tmp/owned.pem)\"; rm -rf /tmp/cpo; docker rm -f cpu >/dev/null 2>&1"
+t cp-out-dot "hi no-out" "docker exec web sh -c 'mkdir -p /out; echo hi > /out/a.txt' && rm -rf /tmp/cpdot && mkdir -p /tmp/cpdot && docker cp web:/out/. /tmp/cpdot && echo \"\$(cat /tmp/cpdot/a.txt) \$([ ! -e /tmp/cpdot/out ] && echo no-out || echo has-out)\"; rm -rf /tmp/cpdot"
+t archive-directory-contents "PASS stopped docker cp of a parent into new directory" "python3 /archive-directory-contents.py /root/.kiri/run/docker.sock"
 # What Testcontainers needs (#222, #121); see tests/testcontainers-api.py.
-for c in version cmd keepalive close follow follow-created timestamps; do
+for c in version cmd keepalive close follow follow-created timestamps endpoints; do
   t "testcontainers-$c" "ok $c" "for i in \$(seq 60); do command -v python3 >/dev/null && break; sleep 1; done; python3 /testcontainers-api.py /root/.kiri/run/docker.sock $c"
 done
+# docker-modem sends an RFC 9112 §3.2.2 absolute-form request-target over the
+# socket when configured with a default host and port (#757).
+t absolute-form-ping "200 OK" "python3 -c 'import socket; s = socket.socket(socket.AF_UNIX); s.connect(\"/root/.kiri/run/docker.sock\"); s.sendall(b\"GET http://127.0.0.1:2376/_ping HTTP/1.1\\r\\nHost: 127.0.0.1:2376\\r\\nConnection: close\\r\\n\\r\\n\"); r = b\"\".join(iter(lambda: s.recv(4096), b\"\")).decode(); print(r.split()[1], r.splitlines()[-1])'"
+t absolute-form-containers "200 [" "python3 -c 'import socket; s = socket.socket(socket.AF_UNIX); s.connect(\"/root/.kiri/run/docker.sock\"); s.sendall(b\"GET http://127.0.0.1:2376/containers/json HTTP/1.1\\r\\nHost: 127.0.0.1:2376\\r\\nConnection: close\\r\\n\\r\\n\"); r = b\"\".join(iter(lambda: s.recv(4096), b\"\")).decode(); print(r.split()[1], r.splitlines()[-1][:1])'"
 t socket-mount-reaches-kiri "Kiri" "docker run --rm -v /root/.kiri/run/docker.sock:/var/run/docker.sock docker:cli docker version --format '{{.Server.Platform.Name}}'"
 # A container given the engine's socket uses Docker's API, not Kiri's own
 # settings: the same CLI that changes them here is refused from inside one.
 t socket-mount-settings-refused "not from a container" "docker run --rm -v /opt/kiri/kiri:/kiri:ro -v /root/.kiri/run/docker.sock:/var/run/docker.sock -e KIRI_SOCKET=/var/run/docker.sock alpine /kiri registry insecure add 10.9.9.9:5000 2>&1"
+# A standalone root-run Linux daemon listens at /run/kiri/docker.sock (0660,
+# never world-writable) and lets a containerized client whose numeric uid
+# (54321) has no host account in /etc/passwd call /_ping and /version when it
+# carries the socket's gid, while refusing a container uid without that gid
+# with EACCES (#127).
+t socket-container-uid-group "sock=0:660:0:660 uid=absent ping=OK ver=Kiri cli=Kiri denied=eacces" "m1=\$(stat -c '%u:%a' /run/kiri/docker.sock 2>/dev/null || echo none); m2=\$(stat -c '%u:%a' /run/kiri/docker.container.sock 2>/dev/null || echo none); grep -q '^[^:]*:[^:]*:54321:' /etc/passwd && u=present || u=absent; gid=\$(stat -c %g /run/kiri/docker.sock 2>/dev/null || echo 99999); allow=\$(docker run --rm --user \"54321:\$gid\" -v /run/kiri/docker.sock:/var/run/docker.sock nginx:alpine sh -c 'p=\$(curl -s --unix-socket /var/run/docker.sock http://d/_ping); curl -s --unix-socket /var/run/docker.sock http://d/version | grep -q \"\\\"Kiri\\\"\" && v=Kiri || v=no; printf \"ping=%s ver=%s\" \"\$p\" \"\$v\"' 2>&1); cli=\$(docker run --rm --user \"54321:\$gid\" -v /run/kiri/docker.sock:/var/run/docker.sock -e HOME=/tmp docker:cli docker version --format '{{.Server.Platform.Name}}' 2>&1); deny=\$(docker run --rm --user 54321:54321 -v /run/kiri/docker.sock:/var/run/docker.sock nginx:alpine curl -v --unix-socket /var/run/docker.sock http://d/_ping 2>&1); echo \"\$deny\" | grep -qi 'permission denied' && d=eacces || d=\"bad:\$deny\"; echo \"sock=\$m1:\$m2 uid=\$u \$allow cli=\$cli denied=\$d\""
 t stats "web" "docker stats --no-stream --format '{{.Name}}'"
 t network-dns "PONG" "docker network create lhn >/dev/null 2>&1; docker run -d --name db --network lhn redis:7-alpine >/dev/null; sleep 1; docker run --rm --network lhn redis:7-alpine redis-cli -h db ping"
 t bind-host-path "3." "docker run --rm -v /etc:/h:ro alpine cat /h/alpine-release"
@@ -124,6 +168,12 @@ t memory-limit "67108864" "docker run --rm --memory 64m alpine cat /sys/fs/cgrou
 # was created as root while the container's cgroup directory was still open.
 t workdir-made-inside-root "outside 0" "find /sys/fs/cgroup /var/lib/kiri /run -name kiri-wd-probe -exec rmdir {} + 2>/dev/null; for n in \$(seq 3 25); do for p in kiri-wd-probe ../kiri-wd-probe; do docker run --rm -w /proc/self/fd/\$n/\$p alpine true >/dev/null 2>&1; done; done; echo outside \$(find /sys/fs/cgroup /var/lib/kiri /run -name kiri-wd-probe 2>/dev/null | wc -l)"
 t seccomp "Seccomp:	2" "docker run --rm alpine grep Seccomp: /proc/self/status"
+# seccomp=unconfined / seccomp:unconfined warns that Kiri's host boundary
+# (io_uring and vsock sockets) stays in place (#516).
+t seccomp-unconfined-warns "io_uring and vsock sockets stay blocked" "docker run --rm --security-opt seccomp=unconfined alpine unshare -U echo userns-ok"
+t seccomp-unconfined-colon-warns "io_uring and vsock sockets stay blocked" "docker run --rm --security-opt seccomp:unconfined alpine true"
+t seccomp-unconfined-api-warnings "io_uring and vsock sockets stay blocked" "out=\$(curl -s --unix-socket /root/.kiri/run/docker.sock -H 'Content-Type: application/json' -d '{\"Image\":\"alpine\",\"Cmd\":[\"true\"],\"HostConfig\":{\"SecurityOpt\":[\"seccomp=unconfined\"]}}' http://d/containers/create); id=\$(printf '%s' \"\$out\" | sed -n 's/.*\"Id\":\"\([0-9a-f]*\)\".*/\\1/p'); [ -n \"\$id\" ] && docker rm -f \"\$id\" >/dev/null 2>&1; printf '%s\n' \"\$out\""
+t seccomp-default-no-warning "[]" "out=\$(curl -s --unix-socket /root/.kiri/run/docker.sock -H 'Content-Type: application/json' -d '{\"Image\":\"alpine\",\"Cmd\":[\"true\"]}' http://d/containers/create); id=\$(printf '%s' \"\$out\" | sed -n 's/.*\"Id\":\"\([0-9a-f]*\)\".*/\\1/p'); [ -n \"\$id\" ] && docker rm -f \"\$id\" >/dev/null 2>&1; printf '%s\n' \"\$out\" | sed -n 's/.*\"Warnings\":\(\[[^]]*\]\).*/\\1/p'"
 t udp "10.9.8.7" "docker run -d --name dns -p 15354:53/udp alpine sh -c 'apk add -q dnsmasq >/dev/null 2>&1; dnsmasq -k --address=/kiri.test/10.9.8.7' >/dev/null; for i in \$(seq 40); do out=\$(nslookup -port=15354 kiri.test 127.0.0.1 2>/dev/null) && break; sleep 0.5; done; echo \"\$out\" | grep -o 10.9.8.7"
 t ipv6-network "true" "docker network create --ipv6 --subnet fd00:4c:1::/64 lh6 >/dev/null && docker network inspect lh6 -f '{{.EnableIPv6}}'"
 t ipv6-ping "1 packets received" "docker run -d --name v6a --network lh6 nginx:alpine >/dev/null; docker run --rm --network lh6 alpine ping -6 -c 1 -W 2 v6a"
@@ -132,6 +182,30 @@ t ipv6-host-nat "masquerade" "apk add -q nftables >/dev/null 2>&1; nft list tabl
 t ipv6-port "Welcome to nginx" "docker run -d --name web6 -p 18082:80 nginx:alpine >/dev/null; for i in \$(seq 30); do curl -sg 'http://[::1]:18082' && break; sleep 0.3; done"
 t ipv6-cleanup "gone" "docker rm -f v6a web6 >/dev/null; docker network rm lh6 >/dev/null; for i in \$(seq 20); do nft list table ip6 kiri >/dev/null 2>&1 || { echo gone; break; }; sleep 0.1; done"
 t ipv6-forwarding-restored "0" "cat /proc/sys/net/ipv6/conf/all/forwarding"
+# Secondary external networks get the default route when eth0 is --internal,
+# keep the first default route when another external network joins, and hand
+# the IPv4/IPv6 default route on when the network holding it is disconnected (#381, #193).
+t connect-keeps-default "same" "docker network create lh-na >/dev/null && docker network create lh-nb >/dev/null && docker run -d --name lh-multi --network lh-na alpine sleep 60 >/dev/null && first=\$(docker exec lh-multi ip -4 route show default) && docker network connect lh-nb lh-multi && [ \"\$(docker exec lh-multi ip -4 route show default)\" = \"\$first\" ] && echo same || echo changed; docker rm -f lh-multi >/dev/null"
+t internal-first-no-default "none" "docker network create --internal lh-ni >/dev/null && docker run -d --name lh-late --network lh-ni alpine sleep 60 >/dev/null && (docker exec lh-late ip -4 route show default | grep -q default && echo default || echo none)"
+t internal-first-external-default "eth1-ok" "docker network connect lh-na lh-late && gw=\$(docker network inspect lh-na -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}') && docker exec lh-late ip -4 route show default | grep -q \"default via \$gw dev eth1\" && echo eth1-ok"
+t internal-first-external-restart "eth1-ok" "docker restart -t 1 lh-late >/dev/null && gw=\$(docker network inspect lh-na -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}') && docker exec lh-late ip -4 route show default | grep -q \"default via \$gw dev eth1\" && echo eth1-ok"
+t disconnect-last-external-no-default "none" "docker network disconnect lh-na lh-late && (docker exec lh-late ip -4 route show default | grep -q default && echo default || echo none)"
+t internal-first-second-external "1:eth1-ok" "docker network connect lh-na lh-late && docker network connect lh-nb lh-late && gw=\$(docker network inspect lh-na -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}') && n=\$(docker exec lh-late ip -4 route show default | wc -l | tr -d ' ') && docker exec lh-late ip -4 route show default | grep -q \"default via \$gw dev eth1\" && echo \"\$n:eth1-ok\""
+t disconnect-hands-default-on "eth2-ok" "docker network disconnect lh-na lh-late && gw=\$(docker network inspect lh-nb -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}') && docker exec lh-late ip -4 route show default | grep -q \"default via \$gw dev eth2\" && echo eth2-ok; docker rm -f lh-late >/dev/null; docker network rm lh-ni lh-na lh-nb >/dev/null"
+t internal-first-ipv6-no-default "none" "docker network create --internal --ipv6 --subnet fd00:193:0::/64 lh-ni6 >/dev/null && docker network create --ipv6 --subnet fd00:193:1::/64 --gateway fd00:193:1::1 lh-na6 >/dev/null && docker network create --ipv6 --subnet fd00:193:2::/64 --gateway fd00:193:2::1 lh-nb6 >/dev/null && docker run -d --name lh-late6 --network lh-ni6 alpine sleep 60 >/dev/null && (docker exec lh-late6 ip -6 route show default | grep -q default && echo default || echo none)"
+t disconnect-hands-ipv6-default-on "default via fd00:193:2::1 dev eth2" "docker network connect lh-na6 lh-late6 && docker network connect lh-nb6 lh-late6 && docker network disconnect lh-na6 lh-late6 && docker exec lh-late6 ip -6 route show default; docker rm -f lh-late6 >/dev/null; docker network rm lh-ni6 lh-na6 lh-nb6 >/dev/null"
+# An IPv6 IPAM subnet without --ipv6 is ignored, as Docker does (#433):
+# both with an IPv4 subnet (mailcow-dockerized) and with only an IPv6 subnet.
+t network-ipv6-subnet-ignored-when-disabled "false 1 10.234.0.0/24 false 1 v4" "docker network create --subnet 10.234.0.0/24 --subnet fd4d:6169:6c63:6f77::/64 lh6off >/dev/null && a=\$(docker network inspect lh6off -f '{{.EnableIPv6}} {{len .IPAM.Config}} {{(index .IPAM.Config 0).Subnet}}') && docker network create --subnet fd4d:6169:6c63:6f77::/64 lh6off-auto >/dev/null && b=\$(docker network inspect lh6off-auto -f '{{.EnableIPv6}} {{len .IPAM.Config}}') && s=\$(docker network inspect lh6off-auto -f '{{(index .IPAM.Config 0).Subnet}}') && case \"\$s\" in *.*/*) v=v4;; *) v=bad:\$s;; esac && echo \"\$a \$b \$v\"; docker network rm lh6off lh6off-auto >/dev/null 2>&1"
+# gateway_mode_ipv4=isolated (#1001): the host has no address on an
+# internal network's bridge, so a service on every host address isn't
+# reached through the gateway; without it, it is. Names still resolve.
+t isolated-setup "up" "docker network create --internal lh-plain >/dev/null && docker network create --internal -o com.docker.network.bridge.gateway_mode_ipv4=isolated lh-iso >/dev/null && docker run -d --name lh-isohost --network host alpine nc -lk -p 18997 -e true >/dev/null && docker run -d --name lh-isoweb --network lh-iso nginx:alpine >/dev/null && echo up"
+t isolated-plain-reaches-host "reached" "gw=\$(docker network inspect lh-plain -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}') && docker run --rm --network lh-plain alpine sh -c \"nc -z -w 3 \$gw 18997 && echo reached || echo unreached\""
+t isolated-host-unreached "unreached" "gw=\$(docker network inspect lh-iso -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}') && docker run --rm --network lh-iso alpine sh -c \"nc -z -w 3 \$gw 18997 && echo reached || echo unreached\""
+t isolated-bridge-no-ipv4 "none" "gw=\$(docker network inspect lh-iso -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}'); ip -4 -o addr | grep -q \" \$gw/\" && echo \"\$gw is on the host\" || echo none"
+t isolated-names "Welcome to nginx" "for i in \$(seq 30); do docker run --rm --network lh-iso alpine wget -qO- -T 3 http://lh-isoweb 2>/dev/null && break; sleep 0.3; done"
+t isolated-cleanup "gone" "docker rm -f lh-isohost lh-isoweb >/dev/null; docker network rm lh-plain lh-iso >/dev/null && echo gone"
 # A build's --add-host host-gateway is the bridge gateway, as for docker run (not the Mac VM's 198.19.248.254).
 t build-host-gateway "GW-OK" "gw=\$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'); mkdir -p /bhg && printf 'FROM $KIRI_REG/alpine:3.21\\nRUN grep -w hgw /etc/hosts\\n' > /bhg/Dockerfile && DOCKER_BUILDKIT=0 docker build --no-cache --add-host hgw:host-gateway /bhg 2>&1 | grep -q \"\$gw\" && echo GW-OK"
 # A privileged container must not touch the host's /dev. The kernel has one
@@ -251,6 +325,73 @@ t kill-stuck-start "killed after the wait, start refused, exited 137, leftovers:
 # agent could start. Its exit now ends the connection, and the next agent
 # stops what the old one left and takes the lock: a run answers again.
 t agent-dies-beside-stuck-start "answered, leftovers: none" "cg=\$(docker run -d alpine sleep 60); p=\$(docker inspect -f '{{.State.Pid}}' \$cg); K=/sys/fs/cgroup\$(sed -n 's/^0:://p' /proc/\$p/cgroup); K=\${K%/*}; docker rm -f \$cg >/dev/null; id=\$(docker create alpine true); echo 1 > \$K/cgroup.freeze; (timeout -s KILL 60 docker start \$id >/dev/null 2>&1 &); for i in \$(seq 50); do [ -s \$K/\$id/cgroup.procs ] && break; sleep 0.1; done; c=\$(cat \$K/\$id/cgroup.procs); echo 1 > \$K/\$id/cgroup.freeze; echo 0 > \$K/cgroup.freeze; kill -9 \$(pgrep kiri-init | grep -vx \"\$c\" | head -1); t0=\$(date +%s); rc=1; while [ \$(( \$(date +%s) - t0 )) -lt 30 ]; do timeout -s KILL 30 docker run --rm alpine true >/dev/null 2>&1 && { rc=0; break; }; sleep 0.5; done; t=\$(( \$(date +%s) - t0 )); left=; [ -d \$K/\$id ] && { left=\"\$left cgroup\"; echo 0 > \$K/\$id/cgroup.freeze; }; docker rm -f \$id >/dev/null 2>&1; [ \$rc = 0 ] && [ \$t -le 10 ] && echo \"answered, leftovers:\${left:- none}\" || echo \"no answer after \$t s, leftovers:\$left\""
+# A zstd layer in several frames, with skippable frames between and after
+# them (zstd:chunked keeps its table of contents in them, Podman and
+# skopeo push such layers): every file of every frame is in the container.
+# The agent read the first frame only, and the files of the others were
+# silently missing. Bytes after the last frame that are not one are refused,
+# as Docker refuses them. zstd-image.py writes the frames itself (raw blocks).
+$D exec -i "$N" sh -c 'cat > /zstd-image.py' <<'PY'
+import hashlib, io, json, struct, subprocess, sys, tarfile
+tag, tail = sys.argv[1], sys.argv[2].encode()
+def sha(b): return hashlib.sha256(b).hexdigest()
+def frame(b):
+    out = struct.pack("<IBB", 0xFD2FB528, 0, 7 << 3)  # no size, no checksum, window 128 KiB
+    blocks = [b[i:i + 65536] for i in range(0, len(b), 65536)] or [b""]
+    for i, x in enumerate(blocks):
+        out += struct.pack("<I", int(i + 1 == len(blocks)) | len(x) << 3)[:3] + x  # raw block
+    return out
+def skip(p): return struct.pack("<II", 0x184D2A5A, len(p)) + p
+buf, at = io.BytesIO(), []
+with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as t:
+    for i in range(31):
+        n = "zt/f%03d" % i; d = (n * 100).encode()
+        ti = tarfile.TarInfo(n); ti.size = len(d); at.append(buf.tell()); t.addfile(ti, io.BytesIO(d))
+tar = buf.getvalue()
+a, b = at[10], at[20]
+# It starts with a data frame: for a layer that starts with a skippable
+# frame, the engine's archive sniffing (kiri-image's media_type_of) must know
+# skippable frames too, and it does not yet; that is not checked here.
+layer = frame(tar[:a]) + skip(b"x" * 99) + frame(tar[a:b]) + frame(b"") + frame(tar[b:]) + skip(b"toc") + tail
+save = tarfile.open(fileobj=io.BytesIO(subprocess.run(["docker", "save", "alpine"], stdout=subprocess.PIPE, check=True).stdout))
+m = json.load(save.extractfile("manifest.json"))[0]
+cfg = json.load(save.extractfile(m["Config"])); base = save.extractfile(m["Layers"][0]).read()
+cfg["rootfs"]["diff_ids"] = cfg["rootfs"]["diff_ids"][:1] + ["sha256:" + sha(tar)]
+cb = json.dumps(cfg).encode()
+out = io.BytesIO()
+with tarfile.open(fileobj=out, mode="w") as t:
+    for name, data in [(sha(cb) + ".json", cb), (sha(base) + ".tar", base), (sha(layer) + ".tar", layer),
+                       ("manifest.json", json.dumps([{"Config": sha(cb) + ".json", "RepoTags": [tag], "Layers": [sha(base) + ".tar", sha(layer) + ".tar"]}]).encode())]:
+        ti = tarfile.TarInfo(name); ti.size = len(data); t.addfile(ti, io.BytesIO(data))
+subprocess.run(["docker", "load", "-q"], input=out.getvalue(), stdout=subprocess.DEVNULL, check=True)
+PY
+t zstd-layer-every-frame "files 31" "python3 /zstd-image.py zstd-frames:1 '' && docker run --rm zstd-frames:1 sh -c 'echo files \$(ls /zt | wc -l)'"
+t zstd-layer-trailing-garbage-refused "zstd" "python3 /zstd-image.py zstd-frames:2 'not a frame' && docker run --rm zstd-frames:2 true 2>&1; docker rmi zstd-frames:1 zstd-frames:2 >/dev/null 2>&1"
+# A layer entry whose name is absolute (here a PAX path record) is written
+# inside the layer, and so are its extended attributes. They went on that
+# path outside the layer, on the engine's own files, before.
+$D exec -i "$N" sh -c 'cat > /xattr-image.py' <<'PY'
+import hashlib, io, json, subprocess, sys, tarfile
+victim = sys.argv[1]
+def sha(b): return hashlib.sha256(b).hexdigest()
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as t:
+    ti = tarfile.TarInfo("x"); ti.size = 2; ti.pax_headers = {"path": victim, "SCHILY.xattr.user.kiri": "pax"}
+    t.addfile(ti, io.BytesIO(b"x\n"))
+layer = buf.getvalue()
+save = tarfile.open(fileobj=io.BytesIO(subprocess.run(["docker", "save", "alpine"], stdout=subprocess.PIPE, check=True).stdout))
+m = json.load(save.extractfile("manifest.json"))[0]
+cfg = json.load(save.extractfile(m["Config"])); base = save.extractfile(m["Layers"][0]).read()
+cfg["rootfs"]["diff_ids"] = cfg["rootfs"]["diff_ids"][:1] + ["sha256:" + sha(layer)]
+cb = json.dumps(cfg).encode()
+out = io.BytesIO()
+with tarfile.open(fileobj=out, mode="w") as t:
+    for name, data in [(sha(cb) + ".json", cb), (sha(base) + ".tar", base), (sha(layer) + ".tar", layer),
+                       ("manifest.json", json.dumps([{"Config": sha(cb) + ".json", "RepoTags": ["xattr-out:1"], "Layers": [sha(base) + ".tar", sha(layer) + ".tar"]}]).encode())]:
+        ti = tarfile.TarInfo(name); ti.size = len(data); t.addfile(ti, io.BytesIO(data))
+subprocess.run(["docker", "load", "-q"], input=out.getvalue(), stdout=subprocess.DEVNULL, check=True)
+PY
+t layer-xattr-stays-inside "outside [], inside b'pax'" "echo v > /tmp/xattr-victim && python3 /xattr-image.py /tmp/xattr-victim && docker run --rm xattr-out:1 true && python3 -c \"import os,glob; print('outside', [x for x in os.listxattr('/tmp/xattr-victim') if x != 'security.selinux'], end=', '); print('inside', [os.getxattr(p, 'user.kiri') for p in glob.glob('/var/lib/kiri/layers/*/tmp/xattr-victim')][0])\"; docker rmi xattr-out:1 >/dev/null 2>&1; rm -f /tmp/xattr-victim"
 # A containers.json cut short (a crash, a full disk) is kept aside as
 # containers.json.corrupt-*, the records still readable are loaded, and
 # nothing is deleted because of the damaged list: no log folder and no
@@ -318,11 +459,18 @@ t ij-warning-gone "[]" "docker info --format '{{json .Warnings}}'"
 # mirror.
 $D exec "$N" sh -c 'grep -q kiri-trusted.test /etc/hosts || echo "$(hostname -i | cut -d" " -f1) kiri-trusted.test kiri-other.test" >> /etc/hosts'
 REGS="apk add -q openssl >/dev/null 2>&1; mkdir -p /tls; [ -f /tls/other.pem ] || openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj /CN=kiri-other.test -addext subjectAltName=DNS:kiri-other.test -keyout /tls/other.key -out /tls/other.pem 2>/dev/null; chmod 644 /tls/other.key
-docker rm -f kiri-reg-http kiri-reg-other >/dev/null 2>&1
+docker rm -f kiri-reg-http kiri-reg-trusted kiri-reg-other >/dev/null 2>&1
 docker run -d --name kiri-reg-http -p 5055:5000 -v kiri-regdata:/var/lib/registry registry:2 >/dev/null
-docker run -d --name kiri-reg-other -p 5444:5000 -v kiri-regdata:/var/lib/registry -v /tls:/tls:ro -e REGISTRY_HTTP_TLS_CERTIFICATE=/tls/other.pem -e REGISTRY_HTTP_TLS_KEY=/tls/other.key registry:2 >/dev/null
+for ca in trusted:5443 other:5444; do docker run -d --name kiri-reg-\${ca%:*} -p \${ca#*:}:5000 -v kiri-regdata:/var/lib/registry -v /tls:/tls:ro -e REGISTRY_HTTP_TLS_CERTIFICATE=/tls/\${ca%:*}.pem -e REGISTRY_HTTP_TLS_KEY=/tls/\${ca%:*}.key registry:2 >/dev/null; done
 for i in \$(seq 60); do curl -s -o /dev/null localhost:5055/v2/ && break; sleep 0.25; done"
 t registry-setup "pushed" "$REGS; docker tag alpine:3.21 localhost:5055/team/alp:1 && docker push -q localhost:5055/team/alp:1 >/dev/null && docker rmi localhost:5055/team/alp:1 >/dev/null && echo pushed"
+# Registries whose certificate a company root signs (#303). The root went
+# into the system's store before the engine started (lib/registry-certs.sh);
+# the engine trusts that store as well as its bundled roots, for pulls and
+# for docker login, and still refuses a root the system doesn't have.
+t tls-company-root-pull "Downloaded newer image" "docker pull kiri-trusted.test:5443/team/alp:1 2>&1"
+t tls-company-root-login "Login Succeeded" "echo kiri | docker login kiri-trusted.test:5443 -u kiri --password-stdin 2>&1"
+t tls-unknown-root-refused "UnknownIssuer" "docker pull kiri-other.test:5444/team/alp:1 2>&1"
 RIP=$($D exec "$N" sh -c 'hostname -i | cut -d" " -f1')
 REGAUTH="apk add -q apache2-utils >/dev/null 2>&1; mkdir -p /regauth && htpasswd -Bbn kiriuser kiripass > /regauth/htpasswd
 docker rm -f kiri-reg-auth kiri-reg-spare kiri-reg-80 >/dev/null 2>&1; docker run -d --name kiri-reg-spare -p 5057:5000 -v kiri-regdata:/var/lib/registry registry:2 >/dev/null; docker run -d --name kiri-reg-auth -p 5056:5000 -v kiri-regdata:/var/lib/registry -v /regauth:/auth:ro -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=kiri -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd registry:2 >/dev/null
@@ -351,6 +499,7 @@ t insecure-docker-info "kiri-trusted.test:5055" "docker info 2>/dev/null | sed -
 t insecure-build "erucesni-tliub" "gw=\$(docker inspect kiri-reg-http --format '{{.NetworkSettings.IPAddress}}'):5000; /opt/kiri/kiri registry insecure add \$gw >/dev/null 2>&1; mkdir -p /bins && printf \"FROM \$gw/team/alp:1\\nRUN echo built-insecure | rev\\n\" > /bins/Dockerfile && DOCKER_BUILDKIT=0 docker build --no-cache /bins >/tmp/b.log 2>&1; grep -m1 -o erucesni-tliub /tmp/b.log || grep -i -m3 'error\|fail' /tmp/b.log"
 # The same from a registry on self-signed HTTPS, cold: unchecked HTTPS,
 # not plain HTTP to its TLS port.
+t insecure-selfsigned-unlisted-build-refused "refused" "gw=\$(docker inspect kiri-reg-other --format '{{.NetworkSettings.IPAddress}}'):5000; mkdir -p /bins && printf \"FROM \$gw/team/alp:1\\nRUN true\\n\" > /bins/Dockerfile && (DOCKER_BUILDKIT=0 docker build --no-cache /bins >/dev/null 2>&1 && echo built || echo refused)"
 t insecure-selfsigned-build "dengis-fles" "gw=\$(docker inspect kiri-reg-other --format '{{.NetworkSettings.IPAddress}}'):5000; /opt/kiri/kiri registry insecure add \$gw >/dev/null 2>&1; printf \"FROM \$gw/team/alp:1\\nRUN echo self-signed | rev\\n\" > /bins/Dockerfile && DOCKER_BUILDKIT=0 docker build --no-cache /bins >/tmp/b.log 2>&1; grep -m1 -o dengis-fles /tmp/b.log || grep -i -m3 'error\|fail' /tmp/b.log"
 t insecure-cli-remove "kiri-trusted.test:5056" "/opt/kiri/kiri registry insecure remove kiri-trusted.test:5055 kiri-other.test:5444 2>&1"
 t insecure-removed-refused "refused" "docker rmi kiri-other.test:5444/team/alp:1 >/dev/null 2>&1; docker pull kiri-other.test:5444/team/alp:1 >/dev/null 2>&1 $PULLED"
@@ -359,6 +508,70 @@ t insecure-hand-edit-keeps-keys "kept" "/opt/kiri/kiri registry mirror add http:
 t mirror-http-pull "Downloaded newer image" "docker pull kiri-mirror-only:1 2>&1"
 t mirror-docker-info "http://$RIP:5055/" "docker info 2>/dev/null | sed -n '/Registry Mirrors/,/^ [A-Z]/p'"
 t mirror-build "rorrim-tliub" "gw=\$(docker inspect kiri-reg-http --format '{{.NetworkSettings.IPAddress}}'):5000; /opt/kiri/kiri registry mirror remove http://$RIP:5055 >/dev/null 2>&1; /opt/kiri/kiri registry insecure add \$gw >/dev/null 2>&1; /opt/kiri/kiri registry mirror add http://\$gw >/dev/null 2>&1; docker rmi kiri-mirror-only:1 >/dev/null 2>&1; printf 'FROM kiri-mirror-only:1\\nRUN echo built-mirror | rev\\n' > /bins/Dockerfile && DOCKER_BUILDKIT=0 docker build --no-cache /bins >/tmp/b.log 2>&1; grep -m1 -o rorrim-tliub /tmp/b.log || grep -i -m3 'error\|fail' /tmp/b.log"
+# A tag a registry published is left to the registry in builds, even when one
+# platform of it is already in the local store, so a build for another
+# platform gets the platform it asked for (#57); an image only in the local
+# store is still served from Kiri's mirror.
+MULTI_PUSH='python3 -c '\''
+import gzip, hashlib, io, json, sys, tarfile, urllib.request
+u = f"http://localhost:{sys.argv[1]}/v2/library/kiri-mirror-only"
+h = lambda b: "sha256:" + hashlib.sha256(b).hexdigest()
+put = lambda p, ct, b: urllib.request.urlopen(urllib.request.Request(p, data=b, headers={"Content-Type": ct}, method="PUT"))
+def blob(b):
+    loc = urllib.request.urlopen(urllib.request.Request(f"{u}/blobs/uploads/", method="POST")).headers["Location"]
+    sep = "&" if "?" in loc else "?"
+    put(f"{loc}{sep}digest={h(b)}", "application/octet-stream", b)
+    return h(b)
+ms = []
+for a in ("amd64", "arm64"):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        d = f"layer-{a}\n".encode(); ti = tarfile.TarInfo("arch"); ti.size = len(d); t.addfile(ti, io.BytesIO(d))
+    raw = buf.getvalue(); gz = gzip.compress(raw); ld = blob(gz)
+    cfg = json.dumps({"architecture": a, "os": "linux", "config": {"Labels": {"plat": f"from-{a}"}}, "rootfs": {"type": "layers", "diff_ids": [h(raw)]}}).encode()
+    cd = blob(cfg); mt = "application/vnd.docker.distribution.manifest.v2+json"
+    m = json.dumps({"schemaVersion": 2, "mediaType": mt, "config": {"mediaType": "application/vnd.docker.container.image.v1+json", "digest": cd, "size": len(cfg)}, "layers": [{"mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip", "digest": ld, "size": len(gz)}]}).encode()
+    put(f"{u}/manifests/{h(m)}", mt, m)
+    ms.append({"mediaType": mt, "digest": h(m), "size": len(m), "platform": {"architecture": a, "os": "linux"}})
+lt = "application/vnd.docker.distribution.manifest.list.v2+json"
+put(f"{u}/manifests/multi", lt, json.dumps({"schemaVersion": 2, "mediaType": lt, "manifests": ms}).encode())
+'\'' 5055'
+t build-platform-pulled-tag "resolved-other-platform" "$MULTI_PUSH && here=\$(docker version --format '{{.Server.Arch}}') && { [ \"\$here\" = amd64 ] && other=arm64 || other=amd64; } && docker pull -q kiri-mirror-only:multi >/dev/null && lhere=\$(docker image inspect -f '{{index .RootFS.Layers 0}}' kiri-mirror-only:multi) && printf 'FROM kiri-mirror-only:multi\\nCOPY Dockerfile /df\\n' > /bins/Dockerfile && DOCKER_BUILDKIT=0 docker build -q --no-cache --platform linux/\$other -t kiri-mirror-only:built /bins >/dev/null 2>&1 && lbuilt=\$(docker image inspect -f '{{index .RootFS.Layers 0}}' kiri-mirror-only:built) && pbuilt=\$(docker image inspect -f '{{.Architecture}} {{index .Config.Labels \"plat\"}}' kiri-mirror-only:built) && [ \"\$pbuilt\" = \"\$other from-\$other\" ] && [ \"\$lbuilt\" != \"\$lhere\" ] && echo resolved-other-platform || echo \"here=\$here got=\$pbuilt lhere=\$lhere lbuilt=\$lbuilt\""
+t build-local-tag "local-still-served" "here=\$(docker version --format '{{.Server.Arch}}') && docker tag kiri-mirror-only:multi kiri-local-only:1 && printf 'FROM kiri-local-only:1\\nCOPY Dockerfile /df2\\n' > /bins/Dockerfile && DOCKER_BUILDKIT=0 docker build -q --no-cache -t kiri-local-only:built /bins >/dev/null 2>&1 && [ \"\$(docker image inspect -f '{{index .Config.Labels \"plat\"}}' kiri-local-only:built)\" = \"from-\$here\" ] && echo local-still-served"
+# A digest-pinned FROM (`FROM repo@sha256:…` and `FROM repo:tag@sha256:…`)
+# builds from Kiri's store mirror using the exact raw index and manifest bytes
+# saved at pull time, even after the upstream mirror is removed (#288, #330).
+t build-pinned-digest "pinned-index-and-tag-ok" "here=\$(docker version --format '{{.Server.Arch}}') && gw=\$(docker inspect kiri-reg-http --format '{{.NetworkSettings.IPAddress}}'):5000 && rd=\$(docker image inspect -f '{{index .RepoDigests 0}}' kiri-mirror-only:multi) && d=\${rd#*@} && /opt/kiri/kiri registry mirror remove http://\$gw >/dev/null 2>&1 && printf \"FROM kiri-mirror-only@\$d\\nCOPY Dockerfile /df3\\n\" > /bins/Dockerfile && DOCKER_BUILDKIT=0 docker build -q --no-cache -t kiri-mirror-only:pin1 /bins >/dev/null 2>&1 && printf \"FROM kiri-mirror-only:multi@\$d\\nCOPY Dockerfile /df4\\n\" > /bins/Dockerfile && DOCKER_BUILDKIT=0 docker build -q --no-cache -t kiri-mirror-only:pin2 /bins >/dev/null 2>&1 && [ \"\$(docker image inspect -f '{{index .Config.Labels \"plat\"}}' kiri-mirror-only:pin1)\" = \"from-\$here\" ] && [ \"\$(docker image inspect -f '{{index .Config.Labels \"plat\"}}' kiri-mirror-only:pin2)\" = \"from-\$here\" ] && echo pinned-index-and-tag-ok; docker rmi kiri-mirror-only:multi kiri-mirror-only:built kiri-mirror-only:pin1 kiri-mirror-only:pin2 kiri-local-only:built >/dev/null 2>&1"
+# When the host's /etc/resolv.conf names only 127.0.0.53 (systemd-resolved's
+# stub, with no /run/systemd/resolve/resolv.conf), default-bridge containers,
+# standard build steps, and --network=host build steps all resolve through the
+# agent at the bridge gateway over UDP and TCP (#209, #330).
+STUB53='python3 -c '\''
+import socket, struct, threading
+def ans(q):
+    i = 12
+    while i < len(q) and q[i]: i += 1 + q[i]
+    end = i + 5
+    qt = struct.unpack("!H", q[end-4:end-2])[0] if end <= len(q) else 0
+    if qt == 1:
+        return q[:2] + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00" + q[12:end] + b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x0a\x35\x35\x35"
+    return q[:2] + b"\x81\x80\x00\x01\x00\x00\x00\x00\x00\x00" + q[12:end]
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); u.bind(("127.0.0.53", 53))
+t = socket.socket(socket.AF_INET, socket.SOCK_STREAM); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); t.bind(("127.0.0.53", 53)); t.listen(16)
+def ul():
+    while True:
+        d, a = u.recvfrom(2048); u.sendto(ans(d), a)
+def tl():
+    while True:
+        c, _ = t.accept()
+        with c:
+            h = c.recv(2)
+            if len(h) == 2:
+                q = c.recv(struct.unpack("!H", h)[0]); r = ans(q); c.sendall(struct.pack("!H", len(r)) + r)
+threading.Thread(target=ul, daemon=True).start(); tl()
+'\'''
+t dns-default-bridge-stub "gw-ok 10.53.53.53" "cp /etc/resolv.conf /tmp/resolv.330 && ($STUB53 >/dev/null 2>&1 & echo \$! > /tmp/stub53.pid) && sleep 0.2 && printf 'nameserver 127.0.0.53\\n' > /etc/resolv.conf && gw=\$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}') && out=\$(docker run --rm alpine sh -c 'grep -Fx \"nameserver '\"\$gw\"'\" /etc/resolv.conf >/dev/null && printf \"gw-ok \" && nslookup stub53.kiri.test | awk \"/Address: 10\\.53\\.53\\.53/ {print \\\$2; exit}\"'); kill \$(cat /tmp/stub53.pid) 2>/dev/null; cat /tmp/resolv.330 > /etc/resolv.conf; rm -f /tmp/resolv.330; echo \"\$out\""
+t build-host-network-dns "bridge=10.53.53.53 host=10.53.53.53" "docker tag alpine:3.21 kiri-local-dns:1 && cp /etc/resolv.conf /tmp/resolv.209 && ($STUB53 >/dev/null 2>&1 & echo \$! > /tmp/stub209.pid) && sleep 0.2 && printf 'nameserver 127.0.0.53\\n' > /etc/resolv.conf && mkdir -p /b209 && printf 'FROM kiri-local-dns:1\\nRUN nslookup stub53.kiri.test | grep -F 10.53.53.53\\n' > /b209/Dockerfile && b1=\$(DOCKER_BUILDKIT=0 docker build --no-cache /b209 2>&1 | grep -o '10\\.53\\.53\\.53' | head -1) && b2=\$(DOCKER_BUILDKIT=0 docker build --no-cache --network=host /b209 2>&1 | grep -o '10\\.53\\.53\\.53' | head -1); kill \$(cat /tmp/stub209.pid) 2>/dev/null; cat /tmp/resolv.209 > /etc/resolv.conf; rm -f /tmp/resolv.209; rm -rf /b209; docker rmi kiri-local-only:1 kiri-local-dns:1 >/dev/null 2>&1; echo \"bridge=\$b1 host=\$b2\""
 # Docker Hub is reached over verified HTTPS whatever the list covers: a
 # name server (here /etc/hosts) that puts its name inside a listed network,
 # in front of a plain-HTTP registry on port 80, must not turn the pull into
@@ -395,7 +608,8 @@ t fwdrop-kept-apart "kept apart" "docker run --rm alpine sh -c 'wget -qO- -T 3 h
 t fwdrop-ufw-setup "ok" "for t in iptables ip6tables; do \$t -F FORWARD; \$t -P FORWARD ACCEPT; done; apk add -q ufw >/dev/null 2>&1 && ufw --force enable >/dev/null && iptables -S FORWARD | grep -q 'P FORWARD DROP' && echo ok"
 t fwdrop-ufw-internet "Example Domain" "docker run --rm alpine wget -qO- -T 10 http://example.com"
 t fwdrop-ufw-reload "Example Domain" "ufw reload >/dev/null; docker run --rm alpine wget -qO- -T 10 http://example.com"
-t fwdrop-ufw-rules "3 3" "echo \$(iptables -S FORWARD | grep -c kiri) \$(ip6tables -S FORWARD | grep -c kiri)"
+t fwdrop-ufw-rules "3 3 3 2" "echo \$(iptables -S FORWARD | grep -c kiri) \$(ip6tables -S FORWARD | grep -c kiri) \$(iptables -S INPUT | grep -c kiri) \$(ip6tables -S INPUT | grep -c kiri)"
+t fwdrop-ufw-build-mirror "mirror-ufw-ok" "docker tag alpine kiri-ufw-local:1 && mkdir -p /tmp/b1069 && printf 'FROM kiri-ufw-local:1\\nRUN echo mirror-ufw-ok\\n' > /tmp/b1069/Dockerfile && out=\$(timeout 20 env DOCKER_BUILDKIT=0 docker build --no-cache -t kiri-ufw-built:1 /tmp/b1069 2>&1 | grep -m1 -o mirror-ufw-ok); rm -rf /tmp/b1069; docker rmi kiri-ufw-local:1 kiri-ufw-built:1 >/dev/null 2>&1; echo \"\$out\""
 # An nftables chain of the administrator's own with policy drop: Kiri does
 # not change it, and docker info says which rules let its containers through.
 t fwdrop-nft-warns "nft insert rule inet own forward iifname" "ufw --force disable >/dev/null; nft add table inet own && nft add chain inet own forward '{ type filter hook forward priority 0; policy drop; }' && sleep 1 && docker info --format '{{json .Warnings}}'"
@@ -404,7 +618,13 @@ t fwdrop-nft-warning-gone "gone" "docker info --format '{{json .Warnings}}' | gr
 # A flush of the whole ruleset (nftables.service starting or reloading)
 # takes Kiri's own table: it is built again, or containers had no NAT.
 t fwdrop-flush-rebuilt "Example Domain" "nft flush ruleset; sleep 1; docker run --rm alpine wget -qO- -T 10 http://example.com"
-t fwdrop-cleanup "ok" "pkill -f '[h]ttp.server 8080'; ip netns del vm; ip link del virbr0; echo ok"
+# WSL 2's kiri-linux (bare alpine-minirootfs) has no iptables binary while sharing
+# init_net with Docker Desktop's iptables-nft filter table (#761, #1100): Kiri
+# installs its DOCKER-USER and INPUT rules directly via nf_tables netlink.
+t dockerfw-no-iptables-setup "ok" "apk del -q ufw iptables ip6tables >/dev/null 2>&1; ! command -v iptables >/dev/null && ([ ! -f /proc/sys/net/bridge/bridge-nf-call-iptables ] || { cat /proc/sys/net/bridge/bridge-nf-call-iptables > /tmp/bnf.761 && echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables; }) && nft add table ip filter && nft add chain ip filter DOCKER-USER && nft add rule ip filter DOCKER-USER return && nft add chain ip filter FORWARD '{ type filter hook forward priority 0; policy drop; }' && nft add rule ip filter FORWARD jump DOCKER-USER && nft add rule ip filter FORWARD drop && nft add chain ip filter INPUT '{ type filter hook input priority 0; policy drop; }' && nft add rule ip filter INPUT iifname lo accept && nft add rule ip filter INPUT ct state established,related accept && sleep 1 && echo ok"
+t dockerfw-no-iptables-rules "3 3" "echo \$(nft list chain ip filter DOCKER-USER | grep -c 'comment \"kiri\"') \$(nft list chain ip filter INPUT | grep -c 'comment \"kiri\"')"
+t dockerfw-no-iptables-traffic "Welcome to nginx Example Domain" "docker network create fw761 >/dev/null && docker run -d --name fw761w --network fw761 nginx:alpine >/dev/null && for i in \$(seq 20); do docker exec fw761w wget -qO- http://127.0.0.1 >/dev/null 2>&1 && break; sleep 0.2; done && p=\$(docker run --rm --network fw761 alpine wget -qO- -T 5 http://fw761w | grep -o 'Welcome to nginx') && e=\$(docker run --rm --network fw761 alpine wget -qO- -T 10 http://example.com | grep -o 'Example Domain'); docker rm -f fw761w >/dev/null; docker network rm fw761 >/dev/null; echo \"\$p \$e\""
+t fwdrop-cleanup "ok" "nft delete table ip filter 2>/dev/null || true; [ ! -f /tmp/bnf.761 ] || { cat /tmp/bnf.761 > /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null || true; rm -f /tmp/bnf.761; }; pkill -f '[h]ttp.server 8080'; ip netns del vm; ip link del virbr0; echo ok"
 # Directory accounts and NSS groups outside /etc/passwd and /etc/group (#349):
 # the static engine uses getent (with clean env and bounded duration), admits
 # local, directory, merged local+NSS, initgroups-only (including high signed
@@ -665,15 +885,248 @@ PY
 echo "$out"
 SH
 t access-directory-accounts "local=200 merged=200 init=200 out=000 unk=000 boot=200 outage=open hang-close=closed hang-new=000-fast rev-open=closed rev=000 ha=0 ha-name=canon canon=200 nss-local=200 nss-dir=200 nss-out=000" "apk add -q util-linux util-linux-misc iproute2 shadow >/dev/null 2>&1; sh /access-test.sh"
+# --security-opt systempaths=unconfined (#378), MaskedPaths and ReadonlyPaths,
+# and symlinks in an image at MaskedPaths/ReadonlyPaths (to a host path or
+# ../..) never touch the host or cover the container's own /.
+t systempaths-default "covered:[/proc/interrupts /proc/sys /sys/firmware]" "docker run --rm alpine sh -c 'echo covered:[\$(grep -oE \" /(proc/(interrupts|sys)|sys/firmware) \" /proc/self/mountinfo | sort -u | xargs)]'"
+t systempaths-unconfined "covered:[]" "docker run --rm --security-opt systempaths=unconfined alpine sh -c 'echo covered:[\$(grep -oE \" /(proc/(interrupts|sys)|sys/firmware) \" /proc/self/mountinfo | sort -u | xargs)]'"
+t systempaths-bwrap "bwrap-ok" "aa=\$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true); [ \"\$aa\" = 1 ] && echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns; docker run --rm --security-opt no-new-privileges:true --security-opt seccomp=unconfined --security-opt systempaths=unconfined alpine sh -c 'timeout 40 apk add -q bubblewrap >/dev/null 2>&1; timeout 10 su nobody -s /bin/sh -c \"bwrap --die-with-parent --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev true && echo bwrap-ok\" 2>&1'; [ \"\$aa\" = 1 ] && echo 1 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns || true"
+t systempaths-symlink-escape "ctr:os=[] apk=[] root=ok host:canary=intact-rw" "printf intact > /tmp/kiri-sp-canary && docker rm -f kiri-sp-seed >/dev/null 2>&1; docker run --name kiri-sp-seed alpine sh -c 'mkdir -p /custom && ln -s /tmp/kiri-sp-canary /custom/host && ln -s ../.. /custom/up' && docker commit kiri-sp-seed kiri-sp-img:1 >/dev/null && docker rm kiri-sp-seed >/dev/null && id=\$(curl -s --unix-socket /root/.kiri/run/docker.sock -H 'Content-Type: application/json' -d '{\"Image\":\"kiri-sp-img:1\",\"Cmd\":[\"sh\",\"-c\",\"printf \\\"ctr:os=[%s] apk=[%s] root=%s \\\" \\\"\$(cat /etc/os-release)\\\" \\\"\$(ls /etc/apk)\\\" \\\"\$(test -x /bin/sh && echo ok || echo gone)\\\"\"],\"HostConfig\":{\"MaskedPaths\":[\"/custom/host\",\"/custom/up\",\"/etc/os-release\",\"/etc/apk\",\"/etc/alpine-release/nope\"],\"ReadonlyPaths\":[\"/custom/host\",\"/custom/up\",\"/tmp\"]}}' http://d/containers/create | sed 's/.*\"Id\":\"\([0-9a-f]*\)\".*/\1/'); docker start -a \$id; docker rm -f \$id >/dev/null; docker rmi kiri-sp-img:1 >/dev/null; printf %s -rw >> /tmp/kiri-sp-canary 2>/dev/null; echo \"host:canary=\$(cat /tmp/kiri-sp-canary)\"; rm -f /tmp/kiri-sp-canary"
+# `--cgroupns`: `private` (default) vs `host`, read-only cgroupfs for
+# unprivileged containers (including parent binds like `-v /sys:/hostsys`,
+# non-canonical `./`, and symlinks), and privileged systemd sub-cgroup
+# management with `--cgroupns host -v /sys/fs/cgroup:/sys/fs/cgroup` (#413).
+t cgroupns-mode-inspect "private private host 400" "docker rm -f lh-cgd lh-cgp lh-cgh >/dev/null 2>&1; docker create --name lh-cgd alpine true >/dev/null && docker create --name lh-cgp --cgroupns private alpine true >/dev/null && docker create --name lh-cgh --cgroupns host alpine true >/dev/null; m=\$(docker inspect -f '{{.HostConfig.CgroupnsMode}}' lh-cgd lh-cgp lh-cgh | tr '\\n' ' '); docker rm -f lh-cgd lh-cgp lh-cgh >/dev/null 2>&1; code=\$(curl -s -o /dev/null -w '%{http_code}' --unix-socket /root/.kiri/run/docker.sock -H 'Content-Type: application/json' -d '{\"Image\":\"alpine\",\"Cmd\":[\"true\"],\"HostConfig\":{\"CgroupnsMode\":\"bogus\"}}' http://d/v1.47/containers/create); echo \"\${m}\$code\""
+t cgroupns-host-view "host-ok" "a=\$(docker run --rm --cgroupns host alpine sh -c 'printf \"%s %s\" \"\$(readlink /proc/1/ns/cgroup)\" \"\$(cat /proc/1/cgroup)\"'); b=\$(docker run --rm --cgroupns host alpine readlink /proc/1/ns/cgroup); p=\$(docker run --rm --cgroupns private alpine readlink /proc/1/ns/cgroup); ns=\${a%% *}; cg=\${a#* }; [ -n \"\$ns\" ] && [ \"\$ns\" = \"\$b\" ] && [ \"\$ns\" != \"\$p\" ] && [ \"\$cg\" != '0::/' ] && case \"\$cg\" in 0::/*) echo host-ok ;; *) echo \"bad:\$a\" ;; esac || echo \"ns=\$a b=\$b p=\$p\""
+t cgroupns-host-unpriv-ro "ro1 ro2 ro3 ro4 ro5 67108864" "ln -sfn /sys/fs/cgroup /tmp/lh-cg-link; out=\$(docker run --rm --memory 64m --cgroupns host -v /sys/fs/cgroup:/sys/fs/cgroup -v /sys/fs/cgroup:/mnt -v /sys:/hostsys -v /sys/fs/./cgroup:/mnt2 -v /tmp/lh-cg-link:/mnt3 alpine sh -c 'cg=\$(sed -n \"s/^0:://p\" /proc/1/cgroup); probe() { [ -d \"\$1/unified\" ] && d=\"\$1/unified\" || d=\"\$1\"; (echo max > \"\$d\${cg%/}/memory.max\") 2>/dev/null || (mkdir \"\$d/roprobe\" 2>/dev/null && rmdir \"\$d/roprobe\" 2>/dev/null); }; probe /sys/fs/cgroup && r1=rw || r1=ro1; probe /mnt && r2=rw || r2=ro2; probe /hostsys/fs/cgroup && r3=rw || r3=ro3; probe /mnt2 && r4=rw || r4=ro4; probe /mnt3 && r5=rw || r5=ro5; echo \"\$r1 \$r2 \$r3 \$r4 \$r5 \$(cat /sys/fs/cgroup\${cg%/}/memory.max)\"'); rm -f /tmp/lh-cg-link; echo \"\$out\""
+t cgroupns-host-systemd-bind "host=init.scope:exec-ok ro=ro subro=ro priv=0::/init.scope" "docker rm -f lh-cgsd >/dev/null 2>&1; docker run -d --name lh-cgsd --privileged --cgroupns host -v /sys/fs/cgroup:/sys/fs/cgroup --tmpfs /run --tmpfs /run/lock --security-opt label=disable --stop-signal SIGRTMIN+3 alpine sh -c 'cg=/sys/fs/cgroup\$(sed -n \"s/^0:://p\" /proc/1/cgroup); mkdir -p \"\$cg/init.scope\" && echo 1 > \"\$cg/init.scope/cgroup.procs\" && echo +pids > \"\$cg/cgroup.subtree_control\" && sleep 60' >/dev/null; for _ in \$(seq 30); do docker exec lh-cgsd cat /proc/1/cgroup 2>/dev/null | grep -q '/init.scope\$' && break; sleep 0.1; done; c1=\$(docker exec lh-cgsd cat /proc/1/cgroup 2>/dev/null); ce=\$(docker exec lh-cgsd cat /proc/self/cgroup 2>/dev/null); docker rm -f lh-cgsd >/dev/null 2>&1; [ \"\${c1##*/}\" = init.scope ] && [ \"\$c1\" = \"\$ce\" ] && h=init.scope:exec-ok || h=\"c1=\$c1:ce=\$ce\"; ro=\$(docker run --rm --privileged --cgroupns host -v /sys/fs/cgroup:/sys/fs/cgroup:ro alpine sh -c 'cg=/sys/fs/cgroup\$(sed -n \"s/^0:://p\" /proc/1/cgroup); mkdir \"\$cg/roprobe\" 2>/dev/null && echo rw || echo ro'); subro=\$(docker run --rm --privileged --cgroupns host -v /sys:/hostsys:ro alpine sh -c 'cg=/hostsys/fs/cgroup\$(sed -n \"s/^0:://p\" /proc/1/cgroup); [ -d /hostsys/fs/cgroup/unified ] && cg=/hostsys/fs/cgroup/unified\$(sed -n \"s/^0:://p\" /proc/1/cgroup); mkdir \"\$cg/roprobe\" 2>/dev/null && echo rw || echo ro'); pv=\$(docker run --rm --privileged -v /sys/fs/cgroup:/sys/fs/cgroup alpine sh -c 'mkdir -p /sys/fs/cgroup/init.scope && echo 1 > /sys/fs/cgroup/init.scope/cgroup.procs && cat /proc/1/cgroup'); echo \"host=\$h ro=\$ro subro=\$subro priv=\$pv\""
+# An oversized guest reply (`docker top` on a ~1.3 MB cmdline) stays within the
+# frame limit: `docker top` succeeds and both that container and a sibling stay
+# running instead of dropping the agent link (#463).
+t top-frame-cap "top=0 has=yes big=running sib=running" "docker rm -f lh-top-big lh-top-sib >/dev/null 2>&1; docker run -d --name lh-top-sib alpine sleep 300 >/dev/null && docker run -d --name lh-top-big alpine sh -c 'exec sh -c \"sleep 1d;:\" \$(for i in \$(seq 160); do printf \"%08000d \" 0; done)' >/dev/null && for _ in \$(seq 50); do n=\$(docker exec lh-top-big sh -c 'wc -c < /proc/1/cmdline' 2>/dev/null || echo 0); [ \"\${n:-0}\" -gt 1000000 ] && break; sleep 0.1; done && out=\$(docker top lh-top-big 2>&1); rc=\$?; case \"\$out\" in *'sleep 1d'*) has=yes ;; *) has=no ;; esac; echo top=\$rc has=\$has big=\$(docker inspect -f '{{.State.Status}}' lh-top-big) sib=\$(docker inspect -f '{{.State.Status}}' lh-top-sib); docker rm -f lh-top-big lh-top-sib >/dev/null 2>&1"
+# Stock WSL 2 mounts a hybrid cgroup tree: tmpfs on /sys/fs/cgroup, cgroup2 on
+# /sys/fs/cgroup/unified, and v1 controllers alongside it (leaving unified's
+# cgroup.controllers empty). kiri-init must find or mount cgroup2 and run
+# containers (including resource flags, exec, stats, top, pause, update, stop/rm)
+# without failing (#277).
+$D exec -i "$N" sh -c 'cat > /hybrid-cgroup-test.sh' <<'SH'
+#!/bin/sh
+set -u
+export DOCKER_HOST=unix:///root/.kiri/run/docker.sock
+docker save alpine:latest -o /tmp/alpine277.tar >/dev/null 2>&1 || { echo "save-failed"; exit 1; }
+export KIRI_BIN=/opt/kiri/kiri
+
+cat > /tmp/exercise277.sh <<'EOF'
+#!/bin/sh
+set -u
+mount -t tmpfs t /var/lib/kiri && mount -t tmpfs t /root && ip link set lo up
+"$KIRI_BIN" daemon >/tmp/lh277.log 2>&1 &
+p=$!
+export DOCKER_HOST=unix:///root/.kiri/run/docker.sock
+for i in $(seq 60); do docker version >/dev/null 2>&1 && break; sleep 0.2; done
+docker load -q -i /tmp/alpine277.tar >/dev/null 2>&1 || { kill $p 2>/dev/null; wait $p 2>/dev/null; echo load-fail; exit 0; }
+ok=ok
+docker run --rm alpine true >/dev/null 2>&1 || ok=run-fail
+[ "$ok" = ok ] && { docker run --rm --memory 64m --cpus 1 --pids-limit 50 --shm-size 128m alpine true >/dev/null 2>&1 || ok=limits-fail; }
+if [ "$ok" = ok ]; then
+  cid=$(docker run -d alpine sleep 60 2>/dev/null) || ok=bg-fail
+  [ "$ok" = ok ] && { docker exec "$cid" true >/dev/null 2>&1 || ok=exec-fail; }
+  [ "$ok" = ok ] && { docker stats --no-stream --format "{{.Name}}" "$cid" >/dev/null 2>&1 || ok=stats-fail; }
+  [ "$ok" = ok ] && { docker top "$cid" >/dev/null 2>&1 || ok=top-fail; }
+  [ "$ok" = ok ] && { docker pause "$cid" >/dev/null 2>&1 && docker unpause "$cid" >/dev/null 2>&1 || ok=pause-fail; }
+  [ "$ok" = ok ] && { docker update --memory 128m "$cid" >/dev/null 2>&1 || ok=update-fail; }
+  [ "$ok" = ok ] && { docker stop -t 1 "$cid" >/dev/null 2>&1 && docker rm "$cid" >/dev/null 2>&1 || ok=stop-fail; }
+fi
+kill $p 2>/dev/null; wait $p 2>/dev/null
+echo "$ok"
+EOF
+chmod +x /tmp/exercise277.sh
+
+s1=$(unshare --mount --propagation private --net --fork sh -c '
+  mount -t tmpfs -o mode=755 tmpfs /sys/fs/cgroup
+  mkdir -p /sys/fs/cgroup/unified /sys/fs/cgroup/systemd /sys/fs/cgroup/freezer /sys/fs/cgroup/devices /sys/fs/cgroup/cpu /sys/fs/cgroup/memory /sys/fs/cgroup/pids
+  mount -t cgroup2 -o nsdelegate cgroup2 /sys/fs/cgroup/unified
+  mount -t cgroup -o none,name=systemd cgroup /sys/fs/cgroup/systemd 2>/dev/null || true
+  mount -t cgroup -o freezer cgroup /sys/fs/cgroup/freezer 2>/dev/null || true
+  mount -t cgroup -o devices cgroup /sys/fs/cgroup/devices 2>/dev/null || true
+  /tmp/exercise277.sh
+')
+
+mkdir -p /sys/fs/cgroup/kiri-lh277/sub
+s2=$(sh -c '
+  echo $$ > /sys/fs/cgroup/kiri-lh277/sub/cgroup.procs
+  exec unshare --cgroup --mount --propagation private --net --fork sh -c "
+    mount -t tmpfs -o mode=755 tmpfs /sys/fs/cgroup
+    mkdir -p /sys/fs/cgroup/unified /sys/fs/cgroup/cpu /sys/fs/cgroup/memory /sys/fs/cgroup/pids
+    mount -t cgroup2 -o nsdelegate cgroup2 /sys/fs/cgroup/unified
+    ctrl=\$(cat /sys/fs/cgroup/unified/cgroup.controllers)
+    [ -z \"\$ctrl\" ] || { echo \"unexpected-ctrl:\$ctrl\"; exit 0; }
+    /tmp/exercise277.sh
+  "
+')
+rmdir /sys/fs/cgroup/kiri-lh277/sub/kiri-host /sys/fs/cgroup/kiri-lh277/sub/kiri /sys/fs/cgroup/kiri-lh277/sub /sys/fs/cgroup/kiri-lh277 2>/dev/null || true
+
+s3=$(unshare --mount --propagation private --net --fork sh -c '
+  mount -t tmpfs -o mode=755 tmpfs /sys/fs/cgroup
+  mkdir -p /sys/fs/cgroup/cpu /sys/fs/cgroup/memory /sys/fs/cgroup/pids
+  mount -t tmpfs t /var/lib/kiri && mount -t tmpfs t /root && ip link set lo up
+  "$KIRI_BIN" daemon >/tmp/lh277-v1.log 2>&1 &
+  p=$!
+  export DOCKER_HOST=unix:///root/.kiri/run/docker.sock
+  for i in $(seq 60); do docker version >/dev/null 2>&1 && break; sleep 0.2; done
+  docker load -q -i /tmp/alpine277.tar >/dev/null 2>&1 || { kill $p 2>/dev/null; wait $p 2>/dev/null; echo load-fail; exit 0; }
+  docker run --rm alpine true >/dev/null 2>&1 && ok=ok || ok=run-fail
+  kill $p 2>/dev/null; wait $p 2>/dev/null
+  echo "$ok"
+')
+
+rm -f /tmp/alpine277.tar /tmp/exercise277.sh /tmp/lh277.log /tmp/lh277-v1.log
+echo "hybrid=$s1 noctrl=$s2 v1only=$s3"
+SH
+t wsl-hybrid-cgroup "hybrid=ok noctrl=ok v1only=ok" "apk add -q util-linux util-linux-misc iproute2 >/dev/null 2>&1; sh /hybrid-cgroup-test.sh"
+# On a Linux host the SSH-agent relay listens at /run/kiri/host-services/ssh-auth.sock
+# (inside root:root 0700 /run/kiri/host-services, unreachable by unprivileged host
+# users) and never creates or chmods /run/host-services, which Docker Desktop for
+# Linux uses for docker.proxy.sock (#420).
+t host-services-untouched "absent=yes kiri=root:root:700:socket host-unpriv=denied dd=65534:65534:755:no-kiri-sock:rm-ok" "absent=\$([ ! -e /run/host-services ] && echo yes || echo no); kdir=\$(stat -c '%U:%G:%a' /run/kiri/host-services 2>/dev/null); ksock=\$(stat -c '%F' /run/kiri/host-services/ssh-auth.sock 2>/dev/null); su nobody -s /bin/sh -c 'test -e /run/kiri/host-services/ssh-auth.sock' 2>/dev/null && unpriv=reached || unpriv=denied; mkdir -p /run/host-services && chown 65534:65534 /run/host-services && chmod 755 /run/host-services && : > /run/host-services/docker.proxy.sock && chown 65534:65534 /run/host-services/docker.proxy.sock; $POST http://d/kiri/stop >/dev/null && $POST http://d/kiri/wake >/dev/null && docker run --rm -v /run/host-services/ssh-auth.sock:/run/host-services/ssh-auth.sock alpine test -S /run/host-services/ssh-auth.sock; dd_dir=\$(stat -c '%u:%g:%a' /run/host-services 2>/dev/null); [ ! -e /run/host-services/ssh-auth.sock ] && dd_sock=no-kiri-sock || dd_sock=clobbered; su nobody -s /bin/sh -c 'rm /run/host-services/docker.proxy.sock' 2>/dev/null && dd_rm=rm-ok || dd_rm=rm-denied; rm -rf /run/host-services; echo \"absent=\$absent kiri=\$kdir:\$ksock host-unpriv=\$unpriv dd=\$dd_dir:\$dd_sock:\$dd_rm\""
+t host-services-ssh-agent-mount "sock1=ok sock2=ok src=/run/host-services/ssh-auth.sock host-absent=yes" "id=\$(docker create -u 1000:1000 -v /run/host-services/ssh-auth.sock:/run/host-services/ssh-auth.sock --mount type=bind,source=/run/host-services/ssh-auth.sock,target=/ssh2.sock alpine sh -c 'test -S /run/host-services/ssh-auth.sock && test -w /run/host-services/ssh-auth.sock && s1=ok || s1=no; test -S /ssh2.sock && test -w /ssh2.sock && s2=ok || s2=no; printf \"sock1=%s sock2=%s \" \"\$s1\" \"\$s2\"'); src=\$(docker inspect -f '{{(index .Mounts 0).Source}}' \$id); docker start -a \$id; docker rm -f \$id >/dev/null; [ ! -e /run/host-services ] && ha=yes || ha=no; echo \"src=\$src host-absent=\$ha\""
+# When an outer seccomp filter blocks clone3 with ENOSYS or EPERM (Android /
+# Droidspaces, older Docker profiles; #529), kiri-init falls back to clone(2),
+# moves the child into its cgroup, unshares CLONE_NEWCGROUP before mounting
+# /sys/fs/cgroup, and places docker exec in the container's cgroup (or its
+# init's sub-cgroup when the root cgroup refuses processes).
+$D exec -i "$N" sh -c 'cat > /clone3-seccomp-test.sh' <<'SH'
+#!/bin/sh
+set -u
+export DOCKER_HOST=unix:///root/.kiri/run/docker.sock
+docker save alpine:latest -o /tmp/alpine529.tar >/dev/null 2>&1 || { echo "save-failed"; exit 1; }
+export KIRI_BIN=/opt/kiri/kiri
+
+cat > /tmp/deny-clone3.py <<'PY'
+import ctypes, errno, os, struct, sys
+code = getattr(errno, sys.argv[1])
+insns = struct.pack(
+    "=HBBIHBBIHBBIHBBI",
+    0x20, 0, 0, 0,
+    0x15, 0, 1, 435,
+    0x06, 0, 0, 0x00050000 | code,
+    0x06, 0, 0, 0x7fff0000,
+)
+buf = ctypes.create_string_buffer(insns, len(insns))
+class Prog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+prog = Prog(4, ctypes.addressof(buf))
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(22, 2, ctypes.byref(prog), 0, 0) != 0:
+    sys.exit(ctypes.get_errno())
+os.execvp(sys.argv[2], sys.argv[2:])
+PY
+
+cat > /tmp/exercise529.sh <<'EOF'
+#!/bin/sh
+set -u
+err=$1
+mount -t tmpfs t /var/lib/kiri && mount -t tmpfs t /root && ip link set lo up
+python3 /tmp/deny-clone3.py "$err" "$KIRI_BIN" daemon >/tmp/lh529.log 2>&1 &
+p=$!
+export DOCKER_HOST=unix:///root/.kiri/run/docker.sock
+for i in $(seq 60); do docker version >/dev/null 2>&1 && break; sleep 0.2; done
+docker load -q -i /tmp/alpine529.tar >/dev/null 2>&1 || { kill $p 2>/dev/null; wait $p 2>/dev/null; echo load-fail; exit 1; }
+r1=$(docker run --rm --memory 64m alpine sh -c 'printf "%s:%s" "$(cat /sys/fs/cgroup/memory.max)" "$(cat /proc/1/cgroup)"' 2>&1) || {
+  kill $p 2>/dev/null; wait $p 2>/dev/null; echo "run-fail:$r1"; exit 1
+}
+cid=$(docker run -d --privileged --memory 64m alpine sleep 60 2>&1) || {
+  kill $p 2>/dev/null; wait $p 2>/dev/null; echo "bg-fail:$cid"; exit 1
+}
+r2=$(docker exec "$cid" sh -c 'printf "%s:%s" "$(cat /sys/fs/cgroup/memory.max)" "$(cat /proc/self/cgroup)"' 2>&1) || {
+  docker rm -f "$cid" >/dev/null 2>&1; kill $p 2>/dev/null; wait $p 2>/dev/null; echo "exec-fail:$r2"; exit 1
+}
+r3=$(docker exec "$cid" sh -c 'mkdir -p /sys/fs/cgroup/sub && echo 1 > /sys/fs/cgroup/sub/cgroup.procs && echo $$ > /sys/fs/cgroup/sub/cgroup.procs && echo +pids > /sys/fs/cgroup/cgroup.subtree_control' 2>&1 &&
+     docker exec "$cid" cat /proc/self/cgroup 2>&1) || {
+  docker rm -f "$cid" >/dev/null 2>&1; kill $p 2>/dev/null; wait $p 2>/dev/null; echo "sub-fail:$r3"; exit 1
+}
+docker rm -f "$cid" >/dev/null 2>&1
+kill $p 2>/dev/null; wait $p 2>/dev/null
+echo "$r1|$r2|$r3"
+EOF
+chmod +x /tmp/exercise529.sh
+
+e1=$(unshare --mount --propagation private --net --fork /tmp/exercise529.sh ENOSYS)
+e2=$(unshare --mount --propagation private --net --fork /tmp/exercise529.sh EPERM)
+rm -f /tmp/alpine529.tar /tmp/deny-clone3.py /tmp/exercise529.sh /tmp/lh529.log
+echo "enosys=$e1 eperm=$e2"
+SH
+t clone3-seccomp-fallback "enosys=67108864:0::/|67108864:0::/|0::/sub eperm=67108864:0::/|67108864:0::/|0::/sub" "apk add -q util-linux util-linux-misc iproute2 python3 >/dev/null 2>&1; sh /clone3-seccomp-test.sh"
+# Inspect returns HostConfig.Binds, HostConfig.Mounts, HostConfig.Tmpfs and
+# Config.Volumes so recreating a container from its inspect JSON (Watchtower,
+# Portainer, Arcane) keeps volumes, :ro, tmpfs and socket binds (#610).
+t inspect-recreate-mounts "binds=ok code=201 kept|rokept|from-host|bro=ro|vro=ro|t1=ok|t2=ok|ds=ok|ss=ok anon=fresh" "docker rm -f -v lhcm lhcm2 >/dev/null 2>&1; docker volume rm lthcm lthcmro >/dev/null 2>&1; rm -rf /tmp/k610-bind && mkdir -p /tmp/k610-bind && echo from-host > /tmp/k610-bind/hello.txt; docker run --rm -v lthcm:/data -v lthcmro:/rodata alpine sh -c 'echo kept > /data/f; echo rokept > /rodata/f'; docker create --name lhcm -v /tmp/k610-bind:/bind:ro -v lthcm:/data -v /anon -v /var/run/docker.sock:/var/run/docker.sock -v /run/host-services/ssh-auth.sock:/run/host-services/ssh-auth.sock --mount type=volume,source=lthcmro,target=/rodata,readonly --mount type=tmpfs,target=/t --tmpfs /t2:size=1m alpine sh -c 'd=\$(cat /data/f 2>/dev/null || echo MISSING); r=\$(cat /rodata/f 2>/dev/null || echo MISSING); b=\$(cat /bind/hello.txt 2>/dev/null || echo MISSING); (echo x > /bind/w) 2>&1 | grep -qi \"read-only\" && bro=ro || bro=bad; (echo x > /rodata/w) 2>&1 | grep -qi \"read-only\" && vro=ro || vro=bad; mount | grep -q \"tmpfs on /t \" && t1=ok || t1=no; mount | grep -q \"tmpfs on /t2 \" && t2=ok || t2=no; test -S /var/run/docker.sock && ds=ok || ds=no; test -S /run/host-services/ssh-auth.sock && ss=ok || ss=no; echo \"\$d|\$r|\$b|bro=\$bro|vro=\$vro|t1=\$t1|t2=\$t2|ds=\$ds|ss=\$ss\"' >/dev/null; binds=\$(docker inspect -f '{{json .HostConfig.Binds}}' lhcm | python3 -c 'import json, sys; got = set(json.load(sys.stdin) or []); want = {\"/tmp/k610-bind:/bind:ro\", \"lthcm:/data\", \"/var/run/docker.sock:/var/run/docker.sock\", \"/run/host-services/ssh-auth.sock:/run/host-services/ssh-auth.sock\"}; print(\"ok\" if got == want else sorted(got))'); a1=\$(docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/anon\"}}{{.Name}}{{end}}{{end}}' lhcm); b=\$(curl -s --unix-socket /root/.kiri/run/docker.sock http://d/v1.47/containers/lhcm/json | python3 -c 'import json, sys; c = json.load(sys.stdin); print(json.dumps(dict(c[\"Config\"], HostConfig=c[\"HostConfig\"])))'); code=\$(curl -s -o /dev/null -w '%{http_code}' --unix-socket /root/.kiri/run/docker.sock -X POST -H 'Content-Type: application/json' -d \"\$b\" 'http://d/v1.47/containers/create?name=lhcm2'); out=\$(docker start -a lhcm2); a2=\$(docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/anon\"}}{{.Name}}{{end}}{{end}}' lhcm2); [ -n \"\$a1\" ] && [ -n \"\$a2\" ] && [ \"\$a1\" != \"\$a2\" ] && an=fresh || an=\"same:\$a1:\$a2\"; docker rm -f -v lhcm lhcm2 >/dev/null 2>&1; docker volume rm lthcm lthcmro >/dev/null 2>&1; rm -rf /tmp/k610-bind; echo \"binds=\$binds code=\$code \$out anon=\$an\""
+# Exposed ports keep their protocol from the image and --expose, UDP and SCTP
+# included, in both Config.ExposedPorts and NetworkSettings.Ports (#620).
+t inspect-exposed-udp '{"132/sctp":{},"53/tcp":{},"53/udp":{},"5353/udp":{}} {"132/sctp":null,"53/tcp":null,"53/udp":null,"5353/udp":null}' "docker rm -f lhudp lhudp-base >/dev/null 2>&1; docker rmi kiri-lh-udp:1 >/dev/null 2>&1; docker create --name lhudp-base alpine true >/dev/null && docker commit -c 'EXPOSE 53/udp 132/sctp' lhudp-base kiri-lh-udp:1 >/dev/null && docker run -d --name lhudp --expose 53 --expose 5353/udp kiri-lh-udp:1 sleep 60 >/dev/null && out=\$(docker inspect -f '{{json .Config.ExposedPorts}} {{json .NetworkSettings.Ports}}' lhudp); docker rm -f lhudp lhudp-base >/dev/null 2>&1; docker rmi kiri-lh-udp:1 >/dev/null 2>&1; echo \"\$out\""
+# On a Linux host, published ports on a --network host container are discarded
+# at start (HostConfig.PortBindings kept, NetworkSettings.Ports empty, no host
+# forwarder bound) so the container's own listener binds the port without
+# EADDRINUSE (#764).
+t hostnet-ports-discarded 'running host {"18089/tcp":[{"HostIp":"","HostPort":"18089"}]} {} hostnet-764-ok' "docker rm -f lhhp764 >/dev/null 2>&1; docker run -d --name lhhp764 --network host -p 18089:18089 alpine sh -c 'while true; do printf \"HTTP/1.1 200 OK\\r\\nContent-Length: 14\\r\\n\\r\\nhostnet-764-ok\" | nc -l -p 18089 >/dev/null 2>&1 || exit 1; done' >/dev/null; ans=; for i in \$(seq 30); do ans=\$(curl -s -m 2 http://127.0.0.1:18089/) && [ \"\$ans\" = hostnet-764-ok ] && break; sleep 0.1; done; ins=\$(docker inspect -f '{{.State.Status}} {{.HostConfig.NetworkMode}} {{json .HostConfig.PortBindings}} {{json .NetworkSettings.Ports}}' lhhp764); docker rm -f lhhp764 >/dev/null 2>&1; echo \"\$ins \$ans\""
+# --memory gets as much swap again by default, and --memory-swap is applied to
+# memory.swap.max on run and update, as on Docker (#523, #690).
+t limit-memory-swap "def=268435456:ok custom=201326592:ok zero=134217728:ok unlim=-1:ok none=0:ok upd=335544320:ok cpus=335544320:ok uunlim=-1:ok umem=-1:ok bad=ok:ok:ok" "docker rm -f lhsw0 lhsw1 lhsw2 lhsw3 lhsw4 lhswu >/dev/null 2>&1; sw() { docker exec \"\$1\" sh -c \"[ ! -e /sys/fs/cgroup/memory.swap.max ] && echo ok || { v=\\\$(cat /sys/fs/cgroup/memory.swap.max); [ \\\"\\\$v\\\" = \\\"\$2\\\" ] && echo ok || echo bad:\\\$v; }\"; }; docker run -d --name lhsw0 alpine sleep 60 >/dev/null; docker run -d --name lhsw1 --memory 128m alpine sleep 60 >/dev/null; docker run -d --name lhsw2 --memory 128m --memory-swap 192m alpine sleep 60 >/dev/null; docker run -d --name lhsw3 --memory 128m --memory-swap 128m alpine sleep 60 >/dev/null; docker run -d --name lhsw4 --memory 128m --memory-swap -1 alpine sleep 60 >/dev/null; none=\$(docker inspect -f '{{.HostConfig.MemorySwap}}' lhsw0):\$(sw lhsw0 max); def=\$(docker inspect -f '{{.HostConfig.MemorySwap}}' lhsw1):\$(sw lhsw1 134217728); custom=\$(docker inspect -f '{{.HostConfig.MemorySwap}}' lhsw2):\$(sw lhsw2 67108864); zero=\$(docker inspect -f '{{.HostConfig.MemorySwap}}' lhsw3):\$(sw lhsw3 0); unlim=\$(docker inspect -f '{{.HostConfig.MemorySwap}}' lhsw4):\$(sw lhsw4 max); docker update --memory 512m lhsw1 2>&1 | grep -q 'Memory limit should be smaller than already set memoryswap limit' && b1=ok || b1=bad; docker create --memory-swap 64m alpine true 2>&1 | grep -q 'You should always set the Memory limit' && b2=ok || b2=bad; docker create --memory 128m --memory-swap 64m alpine true 2>&1 | grep -q 'Minimum memoryswap limit' && b3=ok || b3=bad; docker update --memory 192m --memory-swap 320m lhsw1 >/dev/null; upd=\$(docker inspect -f '{{.HostConfig.MemorySwap}}' lhsw1):\$(sw lhsw1 134217728); docker update --cpus 1 lhsw1 >/dev/null; cpus=\$(docker inspect -f '{{.HostConfig.MemorySwap}}' lhsw1):\$(sw lhsw1 134217728); docker update --memory-swap -1 lhsw1 >/dev/null; uunlim=\$(docker inspect -f '{{.HostConfig.MemorySwap}}' lhsw1):\$(sw lhsw1 max); docker update --memory 256m lhsw1 >/dev/null; umem=\$(docker inspect -f '{{.HostConfig.MemorySwap}}' lhsw1):\$(sw lhsw1 max); docker rm -f lhsw0 lhsw1 lhsw2 lhsw3 lhsw4 >/dev/null 2>&1; echo \"def=\$def custom=\$custom zero=\$zero unlim=\$unlim none=\$none upd=\$upd cpus=\$cpus uunlim=\$uunlim umem=\$umem bad=\$b1:\$b2:\$b3\""
+# Container stats carry cgroup CPU throttling counters in Docker units (#537).
+t stats-cpu-throttling "ok" "docker rm -f lhthr >/dev/null 2>&1; id=\$(docker run -d --name lhthr --cpus 0.1 alpine sh -c 'i=0; while [ \$i -lt 200000 ]; do i=\$((i+1)); done; sleep 10'); out=\$(curl -s --unix-socket /root/.kiri/run/docker.sock \"http://d/v1.47/containers/\$id/stats?stream=false\" | python3 -c 'import json, sys; td = json.load(sys.stdin)[\"cpu_stats\"][\"throttling_data\"]; print(\"ok\" if td[\"periods\"] > 0 and td[\"throttled_periods\"] > 0 and td[\"throttled_time\"] > 0 else td)'); docker rm -f lhthr >/dev/null 2>&1; echo \"\$out\""
+# Removing an image or overwriting a tag reclaims unreferenced unpacked layers
+# and their .done markers in /var/lib/kiri/layers immediately, while keeping
+# layers still referenced by an existing container until it is removed (#722).
+t layer-gc-rmi-disk "DISK-FREED" '
+  docker rm -f lh-lgc >/dev/null 2>&1; docker rmi kiri-lh-lgc:1 >/dev/null 2>&1
+  docker run --rm alpine true >/dev/null &&
+  base=$(ls /var/lib/kiri/layers | wc -l) &&
+  docker run --name lh-lgc alpine sh -c "head -c 10485760 /dev/urandom > /big.bin" >/dev/null &&
+  docker commit lh-lgc kiri-lh-lgc:1 >/dev/null &&
+  docker rm lh-lgc >/dev/null &&
+  docker run --rm kiri-lh-lgc:1 true &&
+  with_img=$(ls /var/lib/kiri/layers | wc -l) &&
+  df_before=$(curl -s --unix-socket /root/.kiri/run/docker.sock http://kiri/system/df | python3 -c "import json,sys; print(json.load(sys.stdin)[\"LayersSize\"])") &&
+  docker rmi kiri-lh-lgc:1 >/dev/null &&
+  after=$(ls /var/lib/kiri/layers | wc -l) &&
+  df_after=$(curl -s --unix-socket /root/.kiri/run/docker.sock http://kiri/system/df | python3 -c "import json,sys; print(json.load(sys.stdin)[\"LayersSize\"])") &&
+  if [ "$with_img" -gt "$base" ] && [ "$after" -eq "$base" ] && [ $((df_before - df_after)) -ge 8388608 ]; then
+    echo DISK-FREED
+  else
+    echo "base=$base with=$with_img after=$after df_before=$df_before df_after=$df_after"
+  fi
+'
+t layer-gc-container-keeps-layer "KEPT-THEN-FREED" '
+  docker rm -f lh-lgc-hold lh-lgc-tmp >/dev/null 2>&1; docker rmi kiri-lh-lgc:2 >/dev/null 2>&1
+  docker run --rm alpine true >/dev/null &&
+  base=$(ls /var/lib/kiri/layers | wc -l) &&
+  docker run --name lh-lgc-tmp alpine sh -c "echo v1 > /ver" >/dev/null &&
+  docker commit lh-lgc-tmp kiri-lh-lgc:2 >/dev/null &&
+  docker rm lh-lgc-tmp >/dev/null &&
+  docker run --name lh-lgc-hold kiri-lh-lgc:2 cat /ver >/dev/null &&
+  docker run --name lh-lgc-tmp alpine sh -c "echo v2 > /ver" >/dev/null &&
+  docker commit lh-lgc-tmp kiri-lh-lgc:2 >/dev/null &&
+  docker rm lh-lgc-tmp >/dev/null &&
+  kept=$(docker start -a lh-lgc-hold) &&
+  docker rm lh-lgc-hold >/dev/null &&
+  docker rmi kiri-lh-lgc:2 >/dev/null &&
+  after=$(ls /var/lib/kiri/layers | wc -l) &&
+  if [ "$kept" = "v1" ] && [ "$after" -eq "$base" ]; then
+    echo KEPT-THEN-FREED
+  else
+    echo "kept=$kept base=$base after=$after"
+  fi
+'
 $D rm -f "$N" >/dev/null
 # An engine in a user namespace (nested Docker, Sysbox, Coder, CI; #597),
-# where the kernel refuses mknod of a device: an image layer with a
-# character and a block device, a fifo and a file still unpacks, the devices
-# left out as Docker leaves them out and the fifo made. Before, the whole
-# layer failed ("mknod: Operation not permitted"). That engine runs alone in
-# its own container, in a new user namespace (root mapped to root, 65536
-# ids, so /proc/self/uid_map is not "0 0 4294967295") with its own mount
-# and network namespaces, and only unpacks: docker load, then docker create.
+# where the kernel refuses mknod of a device and raising nofile past the
+# outer hard limit (524288): an image layer with a character and a block
+# device, a fifo and a file still unpacks, the devices left out as Docker
+# leaves them out and the fifo made; and both plain and --privileged
+# containers start with /dev/null, /dev/urandom and the outer nofile limit.
+# That engine runs alone in its own container, in a new user namespace (root
+# mapped to root, 65536 ids, so /proc/self/uid_map is not "0 0 4294967295")
+# with its own mount and network namespaces.
 U="$N-userns"
 # t, for output got elsewhere than the engine's container.
 check() {
@@ -682,6 +1135,7 @@ check() {
 $D rm -f "$U" >/dev/null 2>&1
 $D run -d --name "$U" --privileged --tmpfs /run -v "$BIN:/opt/kiri:ro" alpine sleep 1d >/dev/null
 $D exec "$U" sh -c 'apk add -q util-linux-misc python3 docker-cli >/dev/null 2>&1'
+$D save alpine:latest | $D exec -i "$U" sh -c 'cat > /alpine.tar'
 $D exec -i "$U" sh -c 'cat > /mkimage.py' <<'PY'
 import hashlib, io, json, tarfile
 layer = io.BytesIO()
@@ -702,15 +1156,21 @@ if ! $D exec "$U" unshare -U -r true 2>/dev/null; then
   echo "  SKIP userns-layer-devices: no user namespace can be made on this host"
 else
   got=$($D exec "$U" unshare --user --map-users=0:0:65536 --map-groups=0:0:65536 --setuid=0 --setgid=0 --mount --propagation private --net --fork sh -c '
+    ulimit -n 524288
     python3 /mkimage.py
     mkdir -p /var/lib/kiri && mount -t tmpfs t /var/lib/kiri && mount -t tmpfs t /root && ip link set lo up
     /opt/kiri/kiri daemon > /tmp/engine.log 2>&1 &
     export DOCKER_HOST=unix:///root/.kiri/run/docker.sock
     for i in $(seq 120); do docker version >/dev/null 2>&1 && break; sleep 0.25; done
     docker load -i /devices.tar >/dev/null && docker create kiri-nodes:1 >/dev/null || exit
-    cd /var/lib/kiri/layers/*/ && for f in dev/kiri-null dev/kiri-loop pipe after; do printf "%s=" $f; stat -c %F $f 2>/dev/null || echo none; done | tr "\n" " "
+    (cd /var/lib/kiri/layers/*/ && for f in dev/kiri-null dev/kiri-loop pipe after; do printf "%s=" $f; stat -c %F $f 2>/dev/null || echo none; done | tr "\n" " ")
+    docker load -q -i /alpine.tar >/dev/null
+    printf "\nrun="; docker run --rm alpine sh -c '\''cat /dev/null; head -c 4 /dev/urandom | wc -c; ulimit -n'\'' 2>&1 | tr "\n" ":"
+    printf "\npriv="; docker run --rm --privileged alpine sh -c '\''cat /dev/null; head -c 4 /dev/urandom | wc -c'\'' 2>&1 | tr "\n" ":"
     kill %1' 2>&1 | tr -d '\r')
   check userns-layer-devices "dev/kiri-null=none dev/kiri-loop=none pipe=fifo after=regular file" "$got"
+  check userns-run "run=4:524288:" "$got"
+  check userns-run-privileged "priv=4:" "$got"
 fi
 $D rm -f "$U" >/dev/null
 echo "$PASS passed, $FAIL failed"
