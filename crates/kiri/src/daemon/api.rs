@@ -530,9 +530,10 @@ fn info(engine: &Engine) -> Value {
 fn vm_ip(engine: &Engine) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
+        // Sidebar /info is polled in the background and must not boot the VM
+        // just to read an IP: that raced the idle sleeper into a wake/sleep loop.
         engine
-            .vm()
-            .ok()
+            .awake_link()
             .and_then(|vm| vm.uplink().ok())
             .map(|(ip, _)| super::network::ip_str(ip))
     }

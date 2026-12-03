@@ -680,14 +680,38 @@ h2 .beta { vertical-align: 3px; }
 /* Same xterm stack as the bottom terminal; each tab keeps its host across re-renders. */
 .proj-term-wrap { background: var(--term-bg, #0B0F13); min-height: 0; position: relative; }
 /* Tab strip follows --term-fg/--term-bg so light theme stays readable (dark used to hard-code near-white). */
+/* Outer strip: tabs scroll in .proj-tab-scroll; "+" stays pinned on the right. */
 .proj-term-wrap > .proj-tabs {
+  display: flex; align-items: stretch; gap: 0;
+  overflow: hidden;
+  padding: 0 4px 0 6px;
   background: color-mix(in srgb, var(--term-fg) 6%, var(--term-bg, #0B0F13));
   border-bottom-color: color-mix(in srgb, var(--term-fg) 14%, transparent);
-  scrollbar-color: color-mix(in srgb, var(--term-fg) 32%, transparent) color-mix(in srgb, var(--term-fg) 8%, transparent);
 }
-.proj-term-wrap > .proj-tabs::-webkit-scrollbar-track { background: color-mix(in srgb, var(--term-fg) 8%, transparent); }
-.proj-term-wrap > .proj-tabs::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--term-fg) 32%, transparent); }
-.proj-term-wrap > .proj-tabs::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--term-fg) 46%, transparent); }
+.proj-term-wrap > .proj-tabs > .proj-tab-scroll {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: flex-end; gap: 0;
+  overflow-x: auto; overflow-y: hidden;
+  /* Keep labels clear of the bar: thin lane under the tabs, not over them. */
+  padding: 0 0 6px;
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--term-fg) 28%, transparent) transparent;
+}
+.proj-term-wrap > .proj-tabs > .proj-tab-scroll::-webkit-scrollbar { height: 2px; }
+.proj-term-wrap > .proj-tabs > .proj-tab-scroll::-webkit-scrollbar-track {
+  background: transparent; margin: 0 8px;
+}
+.proj-term-wrap > .proj-tabs > .proj-tab-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--term-fg) 18%, transparent);
+  border-radius: 99px;
+}
+.proj-term-wrap > .proj-tabs > .proj-tab-scroll:hover::-webkit-scrollbar-thumb,
+.proj-term-wrap > .proj-tabs > .proj-tab-scroll:active::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--term-fg) 36%, transparent);
+}
+.proj-term-wrap > .proj-tabs > .proj-tab-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--term-fg) 48%, transparent);
+}
 .proj-term-wrap > .proj-tabs .proj-tab { color: color-mix(in srgb, var(--term-fg) 78%, transparent); opacity: 1; }
 .proj-term-wrap > .proj-tabs .proj-tab:hover { color: var(--term-fg); background: color-mix(in srgb, var(--term-fg) 8%, transparent); }
 .proj-term-wrap > .proj-tabs .proj-tab.on {
@@ -699,25 +723,30 @@ h2 .beta { vertical-align: 3px; }
 .proj-term-wrap > .proj-tabs .proj-tab:hover .x,
 .proj-term-wrap > .proj-tabs .proj-tab.on .x { opacity: .85; }
 .proj-term-wrap > .proj-tabs .proj-tab .x:hover { background: color-mix(in srgb, var(--term-fg) 12%, transparent); color: var(--term-fg); }
-.proj-term-wrap > .proj-tabs .proj-tab-add { color: color-mix(in srgb, var(--term-fg) 72%, transparent); }
-.proj-term-wrap > .proj-tabs .proj-tab-add:hover { color: var(--term-fg); background: color-mix(in srgb, var(--term-fg) 10%, transparent); }
-/* IDEA-like terminal tools (top-right of the tab strip). */
-.proj-term-wrap > .proj-tabs { align-items: center; }
-.proj-term-tools {
-  display: inline-flex; align-items: center; gap: 2px; flex: none; margin-inline-start: auto;
-  padding: 0 4px 0 8px;
+.proj-term-wrap > .proj-tabs > .proj-tab-add {
+  flex: none; align-self: center; margin: 0 4px 6px;
+  color: color-mix(in srgb, var(--term-fg) 72%, transparent);
 }
-.proj-term-tools button {
+.proj-term-wrap > .proj-tabs > .proj-tab-add:hover { color: var(--term-fg); background: color-mix(in srgb, var(--term-fg) 10%, transparent); }
+/* Terminal tools sit on the Editor|Terminal bar (right), only while Terminal is selected. */
+.proj-ide-bar .proj-term-tools {
+  display: inline-flex; align-items: center; gap: 2px; flex: none;
+  margin: 0; padding: 0;
+}
+.proj-ide-bar .proj-term-tools button {
   width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px;
   display: grid; place-items: center; cursor: pointer;
-  background: transparent; color: color-mix(in srgb, var(--term-fg) 72%, transparent);
+  background: transparent; color: var(--muted);
 }
-.proj-term-tools button:hover { color: var(--term-fg); background: color-mix(in srgb, var(--term-fg) 10%, transparent); }
-.proj-term-tools button[aria-pressed=true] {
-  color: var(--term-fg);
-  background: color-mix(in srgb, var(--term-fg) 14%, transparent);
+.proj-ide-bar .proj-term-tools button:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
 }
-.proj-term-tools button svg { width: 15px; height: 15px; fill: currentColor; }
+.proj-ide-bar .proj-term-tools button[aria-pressed=true] {
+  color: var(--text);
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+}
+.proj-ide-bar .proj-term-tools button svg { width: 15px; height: 15px; fill: currentColor; }
 .proj-term-body { flex: 1; min-height: 0; position: relative; }
 /* xterm 6: real bars are VS Code .xterm-scrollable-element (overviewRuler.width).
    .xterm-viewport still has overflow-y:scroll in xterm.css — on Windows that paints
@@ -9567,17 +9596,23 @@ function projTab(path) { return (proj.tabs || []).find((t) => t.path === path); 
 function projTabStrip(kind) {
   return document.querySelector(kind === "term" ? ".proj-term-wrap > .proj-tabs" : ".proj-editor-wrap > .proj-tabs");
 }
+/** The element that actually scrolls: term uses .proj-tab-scroll so "+" can stay pinned. */
+function projTabScrollEl(strip) {
+  if (!strip) return null;
+  return strip.querySelector(":scope > .proj-tab-scroll") || strip;
+}
 function projCaptureTabScroll() {
   const ed = projTabStrip("editor"), tm = projTabStrip("term");
-  if (ed) proj._edTabScroll = ed.scrollLeft;
-  if (tm) proj._termTabScroll = tm.scrollLeft;
+  if (ed) proj._edTabScroll = projTabScrollEl(ed).scrollLeft;
+  if (tm) proj._termTabScroll = projTabScrollEl(tm).scrollLeft;
   const ta = $("proj-editor");
   if (ta) proj._edBodyScroll = ta.scrollTop;
 }
 function projSetTabScrollLeft(strip, left) {
-  if (!strip) return;
+  const sc = projTabScrollEl(strip);
+  if (!sc) return;
   proj._tabScrollQuiet = true;
-  strip.scrollLeft = left;
+  sc.scrollLeft = left;
   // WebKit may fire scroll asynchronously — keep quiet through the next frame.
   clearTimeout(proj._tabScrollQuietTimer);
   proj._tabScrollQuietTimer = setTimeout(() => { proj._tabScrollQuiet = false; }, 50);
@@ -9592,20 +9627,21 @@ function projRestoreTabScroll(opts) {
 /* Minimal scroll so the tab is inside the strip; no centering (avoids jump).
    Use getBoundingClientRect — offsetLeft is wrong when the strip isn't the offsetParent. */
 function projEnsureTabElVisible(strip, el) {
-  if (!strip || !el) return;
+  const sc = projTabScrollEl(strip);
+  if (!sc || !el) return;
   const margin = 12;
-  const sr = strip.getBoundingClientRect();
+  const sr = sc.getBoundingClientRect();
   const er = el.getBoundingClientRect();
   if (!sr.width || !er.width) return;
-  const viewL = strip.scrollLeft;
-  const max = Math.max(0, strip.scrollWidth - strip.clientWidth);
+  const viewL = sc.scrollLeft;
+  const max = Math.max(0, sc.scrollWidth - sc.clientWidth);
   let next = viewL;
   if (er.left < sr.left + margin) next = viewL - (sr.left + margin - er.left);
   else if (er.right > sr.right - margin) next = viewL + (er.right - (sr.right - margin));
   next = Math.max(0, Math.min(max, next));
   if (Math.abs(next - viewL) > 1) projSetTabScrollLeft(strip, next);
-  if (strip.closest(".proj-term-wrap")) proj._termTabScroll = strip.scrollLeft;
-  else proj._edTabScroll = strip.scrollLeft;
+  if (strip.closest(".proj-term-wrap")) proj._termTabScroll = sc.scrollLeft;
+  else proj._edTabScroll = sc.scrollLeft;
 }
 /* After layout settles, bring a tab into view.
    force=true: always (explicit open from the tree).
@@ -9640,19 +9676,21 @@ function projScrollActiveTab() {
   projRevealTabEl(strip, el, false);
 }
 function projBindTabStrip(strip, kind) {
-  if (!strip) return;
+  if (!strip || strip.dataset.projBound) return;
+  strip.dataset.projBound = "1";
   strip.addEventListener("contextmenu", (ev) => { projHandleTabContextMenu(ev); });
+  const sc = projTabScrollEl(strip);
   // Remember position on any scroll (incl. programmatic); do NOT treat it as user intent.
-  strip.addEventListener("scroll", () => {
-    if (kind === "term") proj._termTabScroll = strip.scrollLeft;
-    else proj._edTabScroll = strip.scrollLeft;
+  sc.addEventListener("scroll", () => {
+    if (kind === "term") proj._termTabScroll = sc.scrollLeft;
+    else proj._edTabScroll = sc.scrollLeft;
   }, { passive: true });
   // Only real user gestures disable auto-follow (programmatic scroll used to kill it).
-  strip.addEventListener("wheel", () => {
+  sc.addEventListener("wheel", () => {
     if (kind === "term") proj._termTabsFollow = false;
     else proj._edTabsFollow = false;
   }, { passive: true });
-  strip.addEventListener("pointerdown", (ev) => {
+  sc.addEventListener("pointerdown", (ev) => {
     // Scrollbar / empty strip — not a tab click.
     if (ev.target.closest(".proj-tab, .proj-tab-add")) return;
     if (kind === "term") proj._termTabsFollow = false;
@@ -10031,6 +10069,17 @@ function projBindEditor(ta) {
   ta.dataset.projBound = "1";
   projHlPaint(ta);
   bindOverlayEditor(ta);
+  // WebView2 / WebKitGTK: DOM writes during IME composition cancel the session.
+  ta.addEventListener("compositionstart", () => { ta.dataset.composing = "1"; });
+  ta.addEventListener("compositionend", () => {
+    delete ta.dataset.composing;
+    const t = projTab(proj.active);
+    if (!t || t.loading) return;
+    t.text = ta.value;
+    t.dirty = projTabDirty(t);
+    projHlPaintSoon(ta);
+    if (proj.find?.open) projFindRefresh({ keepIndex: true });
+  });
   ta.addEventListener("input", () => {
     const t = projTab(proj.active);
     if (!t || t.loading) return;
@@ -10042,6 +10091,8 @@ function projBindEditor(ta) {
       const label = t.path.split("/").pop() || t.path;
       span.textContent = (t.dirty ? "• " : "") + label;
     }
+    // Skip highlight / find refresh while composing — paint again on compositionend.
+    if (ta.dataset.composing === "1") return;
     projHlPaintSoon(ta);
     if (proj.find?.open) projFindRefresh({ keepIndex: true });
   });
@@ -10420,18 +10471,23 @@ function projPaintEditorChrome() {
     const label = t.path.split("/").pop() || t.path;
     const mark = t.dirty || t.loading ? "• " : "";
     const span = btn.querySelector(":scope > span:not(.x)");
-    if (span) span.textContent = mark + label;
+    if (span) {
+      const next = mark + label;
+      if (span.textContent !== next) span.textContent = next;
+    }
   });
   const bar = document.querySelector(".proj-ide-bar");
   if (!bar || !p) return;
   const mdHtml = proj.pane === "editor" ? projMdModeSegHtml(proj.active) : "";
   let md = bar.querySelector(".proj-md-mode");
   if (mdHtml) {
-    const tmp = document.createElement("div");
-    tmp.innerHTML = mdHtml;
-    const next = tmp.firstElementChild;
-    if (md) md.replaceWith(next);
-    else bar.querySelector(".proj-pane-toggle")?.after(next);
+    if (!md || md.outerHTML !== mdHtml) {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = mdHtml;
+      const next = tmp.firstElementChild;
+      if (md) md.replaceWith(next);
+      else bar.querySelector(".proj-pane-toggle")?.after(next);
+    }
   } else {
     md?.remove();
   }
@@ -10443,14 +10499,17 @@ function projPaintEditorChrome() {
     : "";
   const save = proj.pane === "editor" && tab && !tab.loading
     ? `<button class="btn primary" data-projsavefile>${tr("Save")}</button>` : "";
-  const acts = proj.pane === "editor" ? `${save}${actBtn}` : "";
+  // Editor: Save / Open. Terminal: scroll / wrap / follow — never both.
+  const acts = proj.pane === "editor" ? `${save}${actBtn}`
+    : (proj.pane === "term" ? projTermToolsHtml() : "");
   let slot = bar.querySelector(".proj-ide-acts");
   if (!slot) {
     slot = document.createElement("span");
     slot.className = "proj-ide-acts";
     bar.append(slot);
   }
-  slot.innerHTML = acts;
+  // Identical rewrite still rebuilds nodes on WebView2 and can cancel IME.
+  if (slot._html !== acts) { slot.innerHTML = acts; slot._html = acts; }
 }
 /* Swap editor body to an already-open tab without remounting the IDE shell. */
 function projSwapEditorTo(path, wantReveal) {
@@ -11042,6 +11101,8 @@ function projTermCloseAll() {
   for (const s of proj.pty.sessions) projTermCloseSession(s);
   proj.pty.sessions = [];
   proj.pty.at = 0;
+  // Next EnsureOne / New tab should be "Terminal 1", not keep climbing.
+  proj.pty.n = 0;
   proj.pty.projectId = null;
   proj.pty.pending = null;
   proj.pty.wantShells = false;
@@ -11220,12 +11281,23 @@ function projTermFlushPending() {
   proj.pty.pending = null;
   if (fn) setTimeout(fn, 280);
 }
+/** Next tab label: one past the highest number still open (not a lifetime counter). */
+function projTermNextNum() {
+  let max = 0;
+  for (const s of proj.pty.sessions || []) {
+    const n = Number(s?.num) || 0;
+    if (n > max) max = n;
+  }
+  return max + 1;
+}
 function projTermMakeSession(cwd) {
   const el = document.createElement("div");
   el.className = "proj-htx";
-  const num = ++proj.pty.n;
+  // Label follows live tabs (close 7–10 → next is 7). Wire id stays unique via pty.n.
+  const num = projTermNextNum();
+  const id = `p${++proj.pty.n}`;
   return {
-    id: `p${num}`,
+    id,
     num,
     // Provisional label until the PTY sends OSC title — keeps the tab strip non-empty.
     title: tr("Terminal {n}", { n: num }),
@@ -11341,9 +11413,16 @@ function projTermNew() {
   const s = projTermMakeSession(root);
   proj.pty.sessions.push(s);
   proj.pty.at = proj.pty.sessions.length - 1;
-  if (proj._termTabsFollow !== false) proj._revealTermTab = true;
+  // Explicit "+" — always scroll the new tab into view (ignore prior manual scroll).
+  proj._termTabsFollow = true;
+  proj._revealTermTab = true;
   if (ui.view === "projects" && proj.pane === "term") render();
   else projMountTerm();
+  const id = s.id;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const el = document.querySelector(`.proj-term-wrap [data-projtermtab="${CSS.escape(id)}"]`);
+    projRevealTabEl(el?.closest(".proj-tabs"), el, true);
+  }));
 }
 function projTermSelect(id) {
   const i = proj.pty.sessions.findIndex((s) => s.id === id);
@@ -11360,6 +11439,7 @@ function projTermCloseTab(id) {
   proj.pty.sessions.splice(i, 1);
   if (!proj.pty.sessions.length) {
     proj.pty.at = 0;
+    proj.pty.n = 0;
     if (proj.pane === "term") projTermEnsureOne();
   } else if (proj.pty.at >= proj.pty.sessions.length) {
     proj.pty.at = proj.pty.sessions.length - 1;
@@ -11396,7 +11476,20 @@ function projTermTabsHtml() {
       <span class="nm">${esc(projTermLabel(s, i))}</span>
       <span class="x" data-projtermclose="${esc(s.id)}" title="${tr("Close")}">×</span></button>`;
   }).join("");
-  return `<div class="proj-tabs">${tabs}<button type="button" class="proj-tab-add" data-projtermnew title="${tr("New terminal")}" aria-label="${tr("New terminal")}">+</button>${projTermToolsHtml()}</div>`;
+  // Tabs scroll inside .proj-tab-scroll; "+" stays fixed on the right of the strip.
+  return `<div class="proj-tabs"><div class="proj-tab-scroll">${tabs}</div><button type="button" class="proj-tab-add" data-projtermnew title="${tr("New terminal")}" aria-label="${tr("New terminal")}">+</button></div>`;
+}
+/** Pressed state for wrap / follow on the Editor|Terminal bar tools. */
+function projSyncTermTools() {
+  const tools = document.querySelector(".proj-ide-bar .proj-term-tools");
+  if (!tools) {
+    if (proj.pane === "term") projPaintEditorChrome();
+    return;
+  }
+  const wrapBtn = tools.querySelector('[data-projtermtool="wrap"]');
+  const followBtn = tools.querySelector('[data-projtermtool="follow"]');
+  if (wrapBtn) wrapBtn.setAttribute("aria-pressed", String(!!proj.pty.wrap));
+  if (followBtn) followBtn.setAttribute("aria-pressed", String(proj.pty.follow !== false));
 }
 function projTermTool(action) {
   const sess = projTermActive();
@@ -11404,14 +11497,14 @@ function projTermTool(action) {
   if (action === "bottom") { sess?.term?.scrollToBottom?.(); return; }
   if (action === "wrap") {
     proj.pty.wrap = !proj.pty.wrap;
-    projSyncTermTabs();
+    projSyncTermTools();
     projTermFitAll();
     return;
   }
   if (action === "follow") {
     proj.pty.follow = !(proj.pty.follow !== false);
     if (proj.pty.follow) sess?.term?.scrollToBottom?.();
-    projSyncTermTabs();
+    projSyncTermTools();
     return;
   }
 }
@@ -11440,13 +11533,8 @@ function projSyncTermTabs() {
       if (nm && s) nm.textContent = projTermLabel(s, i);
       if (s) btn.title = projTermLabel(s, i);
     });
-    const wrapBtn = strip.querySelector('[data-projtermtool="wrap"]');
-    const followBtn = strip.querySelector('[data-projtermtool="follow"]');
-    if (wrapBtn) wrapBtn.setAttribute("aria-pressed", String(!!proj.pty.wrap));
-    if (followBtn) followBtn.setAttribute("aria-pressed", String(proj.pty.follow !== false));
-    if (!strip.querySelector(".proj-term-tools")) {
-      strip.insertAdjacentHTML("beforeend", projTermToolsHtml());
-    }
+    // Tools moved to .proj-ide-bar — strip any leftover copy from older mounts.
+    strip.querySelector(".proj-term-tools")?.remove();
   }
 }
 function projMountTerm(then) {
@@ -12011,9 +12099,105 @@ function projTreeHtml(entries) {
   // Root stays pinned; only the body (1st-level+) scrolls.
   return `<div class="proj-tree-root">${projTreeRow("", rootLabel, true, 0)}</div><div class="proj-tree-body">${kids}</div>`;
 }
+/** Editor tab strip paths match `proj.tabs` order — otherwise soft refresh must remount. */
+function projEditorTabsMatch() {
+  const paths = (proj.tabs || []).map((t) => t.path);
+  const strip = document.querySelector(".proj-editor-wrap > .proj-tabs");
+  const btns = strip ? [...strip.querySelectorAll(":scope > [data-projtab]")] : [];
+  if (!paths.length) return !btns.length;
+  if (btns.length !== paths.length) return false;
+  return btns.every((b, i) => b.dataset.projtab === paths[i]);
+}
+/** True while the project editor owns typing (incl. IME on Win/Linux webviews). */
+function projEditorBusy() {
+  const ta = $("proj-editor");
+  if (ta?.dataset.composing === "1") return true;
+  const el = document.activeElement;
+  if (!el) return false;
+  if (el === ta || el.id === "proj-editor") return true;
+  if (el.closest?.("#proj-find")) return true;
+  return false;
+}
+/** Repaint the file tree without touching the editor / terminal panes. */
+function projPaintTreeHost() {
+  const host = document.querySelector(".proj-ide .proj-tree");
+  if (!host) return false;
+  const html = proj.tree != null ? projTreeHtml(proj.tree) : `<span class="muted">${tr("Loading…")}</span>`;
+  // Skip identical rewrites: WebView2 can cancel IME on unrelated DOM churn.
+  if (host._html === html) {
+    projPaintCreateTools();
+    return true;
+  }
+  const treeScroll = document.querySelector(".proj-tree-body")?.scrollTop || 0;
+  host.innerHTML = html;
+  host._html = html;
+  const treeBody = document.querySelector(".proj-tree-body");
+  if (treeBody) treeBody.scrollTop = treeScroll;
+  projPaintCreateTools();
+  return true;
+}
+function projRevealOpenTabs() {
+  const revealEd = !!proj._revealEdTab, revealTm = !!proj._revealTermTab;
+  if (!revealEd && !revealTm) return;
+  proj._revealEdTab = false; proj._revealTermTab = false;
+  if (revealEd && proj.pane === "editor" && proj.active) {
+    const el = document.querySelector(`.proj-editor-wrap [data-projtab="${CSS.escape(proj.active)}"]`);
+    projRevealTabEl(el?.closest(".proj-tabs"), el, true);
+  }
+  if (revealTm && proj.pane === "term") {
+    const s = projTermActive();
+    if (s?.id) {
+      const el = document.querySelector(`.proj-term-wrap [data-projtermtab="${CSS.escape(s.id)}"]`);
+      projRevealTabEl(el?.closest(".proj-tabs"), el, true);
+    }
+  }
+}
+/**
+ * lists / projecttree / project meta refresh call render() often. Remounting the
+ * IDE destroys #proj-editor (and IME composition), so typing feels like it
+ * "loses focus". Same page runs in WKWebView, WebView2 and WebKitGTK — keep
+ * the open editor and only refresh chrome + tree when the user is not typing.
+ */
+function projSoftPaintIde(p) {
+  const ide = document.querySelector(".proj-ide");
+  if (!ide || ide.dataset.projId !== p.id) return false;
+  if (!projEditorTabsMatch()) return false;
+  // macOS / Windows / Linux: while typing or composing, touch no IDE DOM.
+  // Title setHTML is a no-op when unchanged; skip tree/chrome entirely.
+  // Terminal tab strip may still need a sync (e.g. "+" while find has focus).
+  if (projEditorBusy()) {
+    setHTML($("title"), `<span class="crumb"><button data-projback>${tr("Projects")}</button><span class="sep">›</span><span title="${esc(p.name)}">${esc(p.name)}</span></span>`);
+    if (proj.pane === "term") {
+      projTermEnsureOne();
+      projSyncTermTabs();
+      projRevealOpenTabs();
+    }
+    return true;
+  }
+  setHTML($("title"), `<span class="crumb"><button data-projback>${tr("Projects")}</button><span class="sep">›</span><span title="${esc(p.name)}">${esc(p.name)}</span></span>`);
+  projPaintTreeHost();
+  const ed = document.querySelector(".proj-editor-wrap");
+  const tm = document.querySelector(".proj-term-wrap");
+  if (ed) ed.hidden = proj.pane !== "editor";
+  if (tm) tm.hidden = proj.pane !== "term";
+  document.querySelectorAll(".proj-pane-toggle [data-projpane]").forEach((b) => {
+    b.classList.toggle("on", b.dataset.projpane === proj.pane);
+  });
+  projPaintEditorChrome();
+  if (proj.pane === "term") {
+    projTermEnsureOne();
+    projSyncTermTabs();
+    projFocusTerm();
+  }
+  if (proj.find?.open && proj.pane === "editor") projFindPaintChrome();
+  projRevealOpenTabs();
+  return true;
+}
 function renderProjectPage() {
   const p = projOf(proj.open);
   if (!p) { proj.open = null; return renderProjects(); }
+  // Periodic lists/project events: never tear down a live editor mid-keystroke.
+  if (projSoftPaintIde(p)) return;
   setHTML($("title"), `<span class="crumb"><button data-projback>${tr("Projects")}</button><span class="sep">›</span><span title="${esc(p.name)}">${esc(p.name)}</span></span>`);
   const tab = projTab(proj.active);
   const kind = projFileKind(proj.active);
@@ -12059,7 +12243,7 @@ function renderProjectPage() {
     : 0;
   const keepMdPreview = keepEdPath === proj.active && mdMode === "preview";
   projCaptureTabScroll();
-  setHTML($("content"), `<div class="proj-ide">
+  setHTML($("content"), `<div class="proj-ide" data-proj-id="${esc(p.id)}">
       <div class="proj-ide-side">
         <div class="proj-tree-tools${canCreate ? "" : " locked"}">
           <button type="button" class="btn ic with-up act-up" data-projupfiles="${esc(p.id)}" data-tiptitle="${esc(tr("Upload files…"))}" title="${tip("Upload files…")}"${dis}><svg viewBox="0 0 256 256"><path d="${PH.note}"/></svg></button>
@@ -12077,7 +12261,7 @@ function renderProjectPage() {
           </div>
           ${proj.pane === "editor" ? projMdModeSegHtml(proj.active) : ""}
           <span class="grow"></span>
-          <span class="proj-ide-acts">${proj.pane === "editor" && tab && !tab.loading ? `<button class="btn primary" data-projsavefile>${tr("Save")}</button>` : ""}${proj.pane === "editor" ? actBtn : ""}</span>
+          <span class="proj-ide-acts">${proj.pane === "editor" && tab && !tab.loading ? `<button class="btn primary" data-projsavefile>${tr("Save")}</button>` : ""}${proj.pane === "editor" ? actBtn : ""}${proj.pane === "term" ? projTermToolsHtml() : ""}</span>
         </div>
         ${editorPane}
         ${termPane}
