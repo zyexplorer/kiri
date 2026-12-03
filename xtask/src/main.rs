@@ -37,7 +37,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 /// How the host binary is compiled. `Release` is what ships: one whole-program
 /// pass on one core, the smallest and fastest binary. `Fast` is for feature
@@ -415,23 +415,17 @@ impl WinArch {
 /// x86_64-pc-windows-gnu target and MinGW.
 fn windows(root: &Path, debug: bool, arch: WinArch) -> io::Result<()> {
     // The static (musl) engine, which runs in Kiri Linux and in Ubuntu, and
-    // Kiri Linux itself (scripts/kiri-linux.sh), built in WSL: on Windows,
-    // the default distro, with Rust installed. zig cross-compiles, so
-    // either architecture builds in either WSL. `windows-dev` builds the
-    // engine with the fast profile; the release bundle with the release one.
+    // Kiri Linux itself (scripts/kiri-linux.sh). Prefer WSL with bash+Rust
+    // (usual Windows build machine); if the default distro is only Kiri
+    // Alpine (no bash), fall back to Docker so a releasable MSI can still
+    // be built. `windows-dev` uses the fast profile; release uses release.
     let linux = root.join(format!("target/linux-{}-musl", arch.linux()));
     if !cfg!(windows) {
-        return Err(io::Error::other("the Windows bundle is built on Windows, in WSL"));
+        return Err(io::Error::other("the Windows bundle is built on Windows (WSL or Docker)"));
     }
     fs::create_dir_all(&linux)?;
-    let wsl = |path: &Path| -> io::Result<String> {
-        let out = Command::new("wsl.exe").args(["wslpath", "-a"]).arg(path.to_string_lossy().replace('\\', "/")).output()?;
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let (src, out_dir) = (wsl(root)?, wsl(&linux)?);
     let profile = if debug { Profile::Fast } else { Profile::Release };
-    run(Command::new("wsl.exe").args(["--", "bash", &format!("{src}/scripts/windows-engine.sh"), &src, &out_dir, arch.linux(), profile.dir()]))?;
-    run(Command::new("wsl.exe").args(["--", "sh", &format!("{src}/scripts/kiri-linux.sh"), &src, &out_dir, &format!("{out_dir}/kiri-linux.tar.gz"), arch.linux()]))?;
+    windows_linux_half(root, &linux, arch, profile)?;
     // Assemble the bundle first: the engine, Kiri Linux, the docker CLI,
     // Compose and buildx (pinned, checked, as Kiri.app bundles them) and the
     // install scripts. kiri-win is built last, with the SHA-256 of each of
@@ -493,7 +487,109 @@ fn windows(root: &Path, debug: bool, arch: WinArch) -> io::Result<()> {
     let manifest = manifest.join(";");
     let exe = windows_exe(root, debug, arch, "kiri-win", Some(&manifest))?;
     fs::copy(&exe, out.join("kiri-win.exe"))?;
+    assert_windows_bundle_versions(&out, env!("CARGO_PKG_VERSION"))?;
     println!("{}", out.display());
+    Ok(())
+}
+
+/// Build musl `kiri`/`kiri-init` and pack `kiri-linux.tar.gz` into `linux`.
+fn windows_linux_half(root: &Path, linux: &Path, arch: WinArch, profile: Profile) -> io::Result<()> {
+    let expect = env!("CARGO_PKG_VERSION");
+    // Resume / iterate on the Windows half: keep a fresh musl engine already
+    // built for this version (set KIRI_FORCE_LINUX_ENGINE=1 to rebuild).
+    if std::env::var_os("KIRI_FORCE_LINUX_ENGINE").is_none()
+        && linux_engine_matches(linux, expect).unwrap_or(false)
+    {
+        eprintln!("xtask: reusing {expect} musl engine in {}", linux.display());
+        return Ok(());
+    }
+    if wsl_has_bash() {
+        let wsl = |path: &Path| -> io::Result<String> {
+            let out = Command::new("wsl.exe").args(["wslpath", "-a"]).arg(path.to_string_lossy().replace('\\', "/")).output()?;
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        };
+        let (src, out_dir) = (wsl(root)?, wsl(linux)?);
+        run(Command::new("wsl.exe").args(["--", "bash", &format!("{src}/scripts/windows-engine.sh"), &src, &out_dir, arch.linux(), profile.dir()]))?;
+        run(Command::new("wsl.exe").args(["--", "sh", &format!("{src}/scripts/kiri-linux.sh"), &src, &out_dir, &format!("{out_dir}/kiri-linux.tar.gz"), arch.linux()]))?;
+        return Ok(());
+    }
+    eprintln!("xtask: default WSL has no bash; building the Linux engine in Docker");
+    windows_linux_half_docker(root, linux, arch, profile)
+}
+
+fn wsl_has_bash() -> bool {
+    Command::new("wsl.exe").args(["--", "bash", "-c", "true"]).status().is_ok_and(|s| s.success())
+}
+
+fn linux_engine_matches(linux: &Path, expect: &str) -> io::Result<bool> {
+    let side = linux.join("kiri");
+    let tar = linux.join("kiri-linux.tar.gz");
+    if !side.is_file() || !tar.is_file() {
+        return Ok(false);
+    }
+    let bytes = fs::read(&side)?;
+    if !find_bytes(&bytes, expect.as_bytes()) || !find_bytes(&bytes, b"KiriVersion") {
+        return Ok(false);
+    }
+    let tmp = std::env::temp_dir().join(format!("kiri-xtask-reuse-{}.bin", std::process::id()));
+    let file = fs::File::create(&tmp)?;
+    let status = Command::new("tar").args(["-xOf"]).arg(&tar).arg("./usr/local/bin/kiri").stdout(Stdio::from(file)).status()?;
+    if !status.success() {
+        let _ = fs::remove_file(&tmp);
+        return Ok(false);
+    }
+    let from_tar = fs::read(&tmp)?;
+    let _ = fs::remove_file(&tmp);
+    Ok(sha256_bytes(&bytes)? == sha256_bytes(&from_tar)? && find_bytes(&from_tar, expect.as_bytes()))
+}
+
+/// Same scripts as WSL, inside `rust:bookworm` (zig via pip, as windows-engine.sh).
+fn windows_linux_half_docker(root: &Path, linux: &Path, arch: WinArch, profile: Profile) -> io::Result<()> {
+    let root_unix = root.to_string_lossy().replace('\\', "/");
+    let linux_unix = linux.to_string_lossy().replace('\\', "/");
+    // Named volume keeps zig + cargo target across runs; mount the checkout
+    // and the out dir so Windows sees the binaries afterward.
+    run(Command::new("docker").args([
+        "run",
+        "--rm",
+        "-v",
+        &format!("{root_unix}:/src"),
+        "-v",
+        &format!("{linux_unix}:/out"),
+        "-v",
+        "kiri-windows-engine-cache:/root/.cache",
+        "-w",
+        "/src",
+        "-e",
+        "CARGO_HOME=/root/.cache/kiri-cargo-home",
+        // Keep image RUSTUP_HOME (/usr/local/rustup); only mirror the downloads.
+        "-e",
+        "RUSTUP_DIST_SERVER=https://rsproxy.cn",
+        "-e",
+        "RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup",
+        "rust:1-bookworm",
+        "bash",
+        "-c",
+        &format!(
+            // Prefer the image's cargo (/usr/local/cargo/bin). `bash -l` would
+            // drop that PATH and leave windows-engine.sh without rustc.
+            // crates.io / static.rust-lang.org from Kiri Docker is often dead
+            // in CN; rsproxy for cargo + rustup (CARGO_HOME on the volume).
+            "export PATH=\"/usr/local/cargo/bin:$PATH\" \
+             && mkdir -p \"$CARGO_HOME\" \
+             && printf '%s\\n' \
+                  '[source.crates-io]' \
+                  'replace-with = \"rsproxy-sparse\"' \
+                  '[source.rsproxy-sparse]' \
+                  'registry = \"sparse+https://rsproxy.cn/index/\"' \
+                  > \"$CARGO_HOME/config.toml\" \
+             && bash scripts/windows-engine.sh /src /out {} {} \
+             && sh scripts/kiri-linux.sh /src /out /out/kiri-linux.tar.gz {}",
+            arch.linux(),
+            profile.dir(),
+            arch.linux()
+        ),
+    ]))?;
     Ok(())
 }
 
@@ -645,6 +741,8 @@ fn msi(root: &Path, arch: WinArch) -> io::Result<()> {
         return Err(io::Error::other(format!("no bundle in {}: run cargo xtask windows (or msi) first", bundle.display())));
     }
     let version = env!("CARGO_PKG_VERSION");
+    // Catch SkipWindowsBundle / msi-pack of a stale tar (UI 0.3.x, engine 0.2.0).
+    assert_windows_bundle_versions(&bundle, version)?;
     let name = format!("Kiri-{version}-{}.msi", arch.msi());
     let out = root.join("target").join(&name);
     // The dialog art (brand/installer/windows, committed) gets this build's
@@ -756,6 +854,57 @@ fn verify(file: &Path, want: &str) -> io::Result<()> {
         return Err(io::Error::other(format!("{}: SHA-256 {got}, expected {want}", file.display())));
     }
     Ok(())
+}
+
+/// Refuse a Windows bundle whose Linux engine (side-by-side `kiri` and the
+/// one inside `kiri-linux.tar.gz`) is not this workspace version. That
+/// mismatch is what made a fresh 0.3.3-zy MSI toast "engine still runs 0.2.0".
+fn assert_windows_bundle_versions(bundle: &Path, expect: &str) -> io::Result<()> {
+    let looks_like = |label: &str, bytes: &[u8], need_kiri_version: bool| -> io::Result<()> {
+        let has_ver = find_bytes(bytes, expect.as_bytes());
+        let has_kv = find_bytes(bytes, b"KiriVersion");
+        if !has_ver || (need_kiri_version && !has_kv) {
+            return Err(io::Error::other(format!(
+                "{label} is not Kiri {expect} (version string={has_ver}, KiriVersion={has_kv}); \
+                 rebuild with `cargo xtask windows` — do not msi-pack a stale kiri-linux.tar.gz"
+            )));
+        }
+        Ok(())
+    };
+    let side = fs::read(bundle.join("kiri"))?;
+    looks_like("bundle kiri (musl engine)", &side, true)?;
+    let win = fs::read(bundle.join("kiri-win.exe"))?;
+    looks_like("bundle kiri-win.exe", &win, false)?;
+
+    let tar = bundle.join("kiri-linux.tar.gz");
+    let tmp = std::env::temp_dir().join(format!("kiri-xtask-engine-{}.bin", std::process::id()));
+    let file = fs::File::create(&tmp)?;
+    let status = Command::new("tar").args(["-xOf"]).arg(&tar).arg("./usr/local/bin/kiri").stdout(Stdio::from(file)).status()?;
+    if !status.success() {
+        let _ = fs::remove_file(&tmp);
+        return Err(io::Error::other(format!("could not extract ./usr/local/bin/kiri from {}", tar.display())));
+    }
+    let from_tar = fs::read(&tmp)?;
+    let _ = fs::remove_file(&tmp);
+    looks_like("kiri-linux.tar.gz → usr/local/bin/kiri", &from_tar, true)?;
+    if sha256_bytes(&side)? != sha256_bytes(&from_tar)? {
+        return Err(io::Error::other(
+            "bundle kiri and kiri-linux.tar.gz's engine differ; rebuild with `cargo xtask windows`",
+        ));
+    }
+    Ok(())
+}
+
+fn find_bytes(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn sha256_bytes(bytes: &[u8]) -> io::Result<String> {
+    let tmp = std::env::temp_dir().join(format!("kiri-xtask-hash-{}-{}.bin", std::process::id(), bytes.len()));
+    fs::write(&tmp, bytes)?;
+    let sum = sha256(&tmp);
+    let _ = fs::remove_file(&tmp);
+    sum
 }
 
 /// target/Kiri.app, signed with the virtualization entitlement. `lite`:

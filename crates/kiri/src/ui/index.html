@@ -14519,11 +14519,14 @@ function updateAction(a) {
 /* What's new: the feed's notes, a small Markdown ("## New", "- a line", `code`,
    **bold**), in a window with Download. Without notes, the button opens notes_url. */
 const NOTES_URL = /^https:\/\/runkiri\.com\//;
+/* Fourth slot is the i18n key for the section heading (UI language), so a
+   Chinese or English notes file both show "新增" / "New" from the locale. */
 const WN_GROUPS = [
-  [/new|added|feature/i, "new", "sparkle"],
-  [/fix/i, "fix", "wrench"],
-  [/secur/i, "security", "shieldcheck"],
-  [/improv|better|faster|change/i, "better", "trendup"],
+  [/new|added|feature|新增|新功能/i, "new", "sparkle", "New"],
+  [/fix|修复/i, "fix", "wrench", "Fixed"],
+  [/secur|安全/i, "security", "shieldcheck", "Security"],
+  [/improv|better|faster|change|改进|优化/i, "better", "trendup", "Improved"],
+  [/also in|本线|其他/i, "other", "dot", "Also in this line"],
 ];
 function notesHtml(md) {
   const inline = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
@@ -14531,12 +14534,16 @@ function notesHtml(md) {
   let g = null, i = 0;
   for (const line of md.split("\n")) {
     const h = line.match(/^#{1,4}\s+(.+)/), text = line.replace(/^\s*[-*•]\s+/, "").trim();
+    // Skip the top "## Kiri x.y" title — the dialog already shows the version.
+    if (h && /^#{1,2}\s/.test(line) && !/^#{3,4}\s/.test(line)) continue;
     if (h) groups.push((g = { title: h[1].trim(), items: [] }));
     else if (text) { if (!g) groups.push((g = { title: "", items: [] })); g.items.push(text); }
   }
   return groups.filter((x) => x.items.length).map((x) => {
-    const [, kind, icon] = WN_GROUPS.find(([re]) => re.test(x.title)) || [null, "other", "dot"];
-    const head = x.title ? `<h4><i><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH[icon]}"/></svg></i>${esc(x.title)}</h4>` : "";
+    const hit = WN_GROUPS.find(([re]) => re.test(x.title));
+    const [, kind, icon, label] = hit || [null, "other", "dot", x.title];
+    const title = label ? tr(label) : x.title;
+    const head = x.title || label ? `<h4><i><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH[icon]}"/></svg></i>${esc(title)}</h4>` : "";
     return `<section class="wn-group wn-${kind}">${head}<ul>${x.items.map((t) => `<li style="--i:${i++}">${inline(t)}</li>`).join("")}</ul></section>`;
   }).join("");
 }

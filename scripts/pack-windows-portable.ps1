@@ -173,7 +173,17 @@ Kiri $Version Windows 便携安装包（x86_64）
 
 验证分发时请用本 zip 解压出的全新目录，不要用 %LOCALAPPDATA%\Kiri 里可能残留的旧 exe。
 "@
-[System.IO.File]::WriteAllText((Join-Path $Out "使用说明.txt"), $readme, [Text.UTF8Encoding]::new($false))
+# ASCII name only: if this .ps1 is ever saved/read without a UTF-8 BOM on a
+# GBK Windows, a Chinese path literal becomes mojibake on disk (浣跨敤璇存槑.txt).
+$readmePath = Join-Path $Out "README-zh.txt"
+[System.IO.File]::WriteAllText($readmePath, $readme, [Text.UTF8Encoding]::new($false))
+# Drop legacy Chinese / mojibake readmes so Compress-Archive does not ship them.
+$legacyZh = -join ([char]0x4F7F, [char]0x7528, [char]0x8BF4, [char]0x660E) + ".txt"
+$legacyMojibake = -join ([char]0x6D63, [char]0x8DE8, [char]0x6564, [char]0x7487, [char]0x5B58, [char]0x69D1) + ".txt"
+foreach ($n in @($legacyZh, $legacyMojibake)) {
+  $p = Join-Path $Out $n
+  if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+}
 
 $zipName = "Kiri-$Version-windows-x86_64-portable.zip"
 $zip = Join-Path $OutDir $zipName
