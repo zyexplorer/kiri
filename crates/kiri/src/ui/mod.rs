@@ -25,12 +25,11 @@ use mac as window;
 mod gtk;
 #[cfg(any(target_os = "linux", test))]
 mod sni;
-#[cfg(any(target_os = "linux", test))]
-mod sni;
-
 #[cfg(target_os = "linux")]
 use gtk as window;
 pub use window::run;
+#[cfg(target_os = "macos")]
+use crate::{import, setup, update};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -388,12 +387,18 @@ fn engine(rx: Receiver<Cmd>, tx: Sender<Cmd>) {
                 refresh(&mut connected);
             }
             Ok(Cmd::Pull(name)) => pull(name),
-            Ok(Cmd::Run(name, env)) => spawn_op(move || {
+            Ok(Cmd::Run(a)) => {
                 // The page shows Starting… until this says how it went.
-                let result = run_image(&name, &env);
-                emit(serde_json::json!({"type": "ran", "name": name, "error": result.is_err()}).to_string());
-                act("run", result);
-            }),
+                // Name/port conflicts stay on the Run popover (`message`); other
+                // failures toast from the page when no popover is open.
+                let name = a.image.clone();
+                let result = run_image(&a);
+                let message = result.as_ref().err().map(std::string::ToString::to_string);
+                if let Some(ref e) = message {
+                    diag::warn!("action failed", action = "run", error = e);
+                }
+                emit(serde_json::json!({"type": "ran", "name": name, "error": message.is_some(), "message": message}).to_string());
+            }
             Ok(Cmd::RemoveImage(name, with)) => {
                 let tx = tx.clone();
                 spawn_op(move || {
@@ -517,23 +522,15 @@ fn event_changes_state(ev: &serde_json::Value) -> bool {
 /// Follows the daemon's event stream on its own thread; each state-changing
 /// event asks the engine for a refresh. Reconnects when the daemon comes back.
 fn watch(tx: Sender<Cmd>) {
-    let _ = std::thread::Builder::new()
-        .name("kiri-ui-events".into())
-        .spawn(move || {
-            loop {
-                if client::alive() {
-                    if tx.send(Cmd::Refresh).is_err() {
-                        return;
-                    }
-                    let _ = client::events(|_| tx.send(Cmd::Refresh).is_ok());
-                }
-                std::thread::sleep(Duration::from_secs(1));
+    let _ = std::thread::Builder::new().name("kiri-ui-events".into()).spawn(move || loop {
+        if client::alive() {
+            if tx.send(Cmd::Refresh).is_err() {
+                return;
             }
             let _ = client::events(|ev| !event_changes_state(&ev) || tx.send(Cmd::Refresh).is_ok());
         }
         std::thread::sleep(Duration::from_secs(1));
     });
-
 }
 
 fn expect_ok(r: io::Result<client::Response>) -> io::Result<()> {
@@ -941,6 +938,36 @@ fn daemon(save: Option<serde_json::Value>) {
         }
         Err(e) => emit(serde_json::json!({"type": "daemon", "error": e.to_string()}).to_string()),
     }
+}
+
+/// Settings → Registries: reads (or saves, then reads) daemon.json's
+/// insecure registries and Docker Hub mirrors. The answer to a save says
+/// whether it was saved (`saved`), so the page knows its own save's answer
+/// from a read that crossed it.
+fn registry_config(save: Option<serde_json::Value>) {
+    let saved = save.map(|body| match client::request("POST", "/kiri/registries", Some(&body)) {
+        Ok(r) if r.ok() => {
+            emit(notice("ok", &tr("Registry settings saved")));
+            true
+        }
+        Ok(r) => {
+            emit(notice("error", &trf("Could not save the registry settings: {error}", &[("error", &r.error())])));
+            false
+        }
+        Err(e) => {
+            emit(notice("error", &trf("Could not save the registry settings: {error}", &[("error", &e)])));
+            false
+        }
+    });
+    let mut v = match client::get("/kiri/registries") {
+        Ok(v) => v,
+        Err(e) => serde_json::json!({"error": e.to_string()}),
+    };
+    v["type"] = "registryconfig".into();
+    if let Some(saved) = saved {
+        v["saved"] = saved.into();
+    }
+    emit(v.to_string());
 }
 
 /// Settings → Builds: whether `kiri build` uses Forge, Kiri's own build engine (the
@@ -3773,6 +3800,16 @@ fn handle_with(
         "setdaemon" => {
             let body = msg.value;
             std::thread::spawn(move || daemon(Some(body)));
+            Ok(())
+        }
+        // Settings → Registries: daemon.json's lists.
+        "registryconfig" => {
+            std::thread::spawn(|| registry_config(None));
+            Ok(())
+        }
+        "setregistryconfig" => {
+            let body = msg.value;
+            std::thread::spawn(move || registry_config(Some(body)));
             Ok(())
         }
         // Settings → Domains: the routers' ports.

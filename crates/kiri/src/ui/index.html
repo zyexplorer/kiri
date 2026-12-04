@@ -1931,19 +1931,63 @@ td.actions .acts-row { margin-left: auto; width: max-content; padding-left: 24px
 .pref .d { color: var(--muted); font-size: var(--fs); grid-column: 1; min-width: 0; }
 .pref select { grid-row: 1 / span 2; grid-column: 2; height: 32px; width: 240px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line);
                background: var(--panel); color: var(--text); font: var(--fs) var(--ui-font); }
-.langctl { grid-row: 1 / span 2; grid-column: 2; display: inline-flex; gap: 8px; align-items: center; }
-.langctl .seg { grid-row: auto; grid-column: auto; }
-.langctl .langbtn { position: relative; box-sizing: border-box; height: 32px; width: 126px; padding: 0 26px 0 10px; border-radius: 7px; border: 1px solid var(--line);
-  background: var(--panel); color: var(--text); font: var(--fs) var(--ui-font); text-align: left; cursor: pointer;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.langctl .langbtn::after { content: ""; position: absolute; right: 9px; top: 50%; width: 0; height: 0; margin-top: -2px;
-  border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid var(--muted); }
-.langctl .langbtn:disabled { opacity: .55; cursor: not-allowed; }
-.langmenu { box-sizing: border-box; box-shadow: 0 14px 40px rgba(0, 0, 0, .4); padding: 4px; width: 126px; min-width: 126px; }
-.langmenu button { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding: 0 8px; }
-.langmenu button .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.langmenu button[aria-selected=true] { background: var(--raised); }
-.langmenu button .ck { margin-left: auto; flex: none; width: 13px; height: 13px; fill: var(--blue-light); }
+/* Every other <select>: a button and its list (ssOpen); the select stays, hidden. */
+.ssb + select { display: none !important; }
+.ssb { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; height: 32px; padding: 0; padding-inline: 10px 8px; border: 1px solid var(--line); border-radius: 7px;
+       background: var(--panel); color: var(--text); font: var(--fs) var(--ui-font); text-align: start; vertical-align: middle; cursor: pointer; }
+.ssb:hover:not(:disabled) { border-color: color-mix(in srgb, var(--text) 25%, var(--line)); }
+.ssb[aria-expanded=true] { border-color: var(--blue); }
+.ssb:disabled { opacity: .55; cursor: default; }
+.ssc { display: grid; flex: 1; min-width: 0; }
+.ssc > * { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssc .ssz { white-space: pre; height: 0; visibility: hidden; }
+.ssb .lchev { width: 12px; height: 12px; flex: none; color: var(--muted); }
+.pref .ssb { grid-row: 1 / span 2; grid-column: 2; width: 240px; }
+.logbar .ssb, .port-row .ssb { height: 30px; }
+.port-row .ssb { background: var(--bg); font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+.bl-bar .ssb { height: 28px; }
+.regmenu .wpanel .ssb, .htpop .ssb { height: 26px; border-radius: 6px; padding-inline: 8px 6px; }
+.regmenu .wpanel .ssb { border: 1px solid var(--line); background: var(--panel); }
+.htpop .ssb { width: 100%; }
+.sspop { position: fixed; z-index: 1000; display: grid; gap: 4px; min-width: 120px; max-width: calc(100vw - 16px); padding: 4px; box-sizing: border-box; background: var(--panel); color: var(--text);
+         border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .28); font: var(--fs) var(--ui-font); }
+.sslist { position: relative; overflow-y: auto; overscroll-behavior: contain; max-height: calc(9 * 26px); outline: 0; }
+.ssin { position: relative; }
+.ssrow { position: absolute; inset-inline: 0; height: 26px; display: grid; grid-template-columns: minmax(0, 1fr) 12px; align-items: center; gap: 8px; padding: 0 8px; border-radius: 5px; box-sizing: border-box; white-space: nowrap; cursor: pointer; }
+.ssrow bdi { overflow: hidden; text-overflow: ellipsis; }
+.ssrow.act { background: color-mix(in srgb, var(--blue) 14%, transparent); }
+.ssrow .lck { width: 12px; height: 12px; color: var(--blue); visibility: hidden; }
+.ssrow[aria-selected=true] .lck { visibility: visible; }
+.ssrow[aria-disabled=true] { opacity: .5; cursor: default; }
+.ssnone { padding: 10px 8px; color: var(--muted); }
+.ssnone:empty { display: none; }
+/* Settings → Appearance → Language: the button and its list (langPop). */
+.pref select.lsrc { position: absolute; width: 1px; height: 1px; min-width: 0; min-height: 0; max-width: 1px; max-height: 1px; padding: 0; border: 0; -webkit-appearance: none; appearance: none; opacity: 0; pointer-events: none; overflow: hidden; clip-path: inset(50%); }
+.lpick { grid-row: 1 / span 2; grid-column: 2; display: flex; align-items: center; gap: 6px; width: 220px; max-width: 100%; height: 28px; padding: 0; padding-inline: 10px 8px;
+         border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: var(--fs) var(--ui-font); text-align: var(--start); cursor: pointer; }
+.lpick bdi { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lpick .lchev { width: 12px; height: 12px; flex: none; color: var(--muted); }
+.lpick:hover { border-color: color-mix(in srgb, var(--text) 25%, var(--line)); }
+.lpick[aria-expanded=true] { border-color: var(--blue); }
+.langpop { position: fixed; z-index: 8; width: 260px; max-width: calc(100vw - 16px); display: grid; gap: 4px; padding: 4px; background: var(--panel);
+           border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .28); font-size: var(--fs); }
+:is(.langpop, .sspop) .lfind { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--faint); cursor: text; }
+:is(.langpop, .sspop) .lfind:focus-within { border-color: var(--blue); }
+:is(.langpop, .sspop) .lfind svg { width: 12px; height: 12px; flex: none; }
+:is(.langpop, .sspop) .lfind input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: none; color: var(--text); font: var(--fs) var(--ui-font); }
+:is(.langpop, .sspop) .lfind input::placeholder { color: var(--faint); }
+.langpop .llist { position: relative; overflow-y: auto; overscroll-behavior: contain; max-height: calc(8 * 25px); }
+.langpop .lrow { display: grid; grid-template-columns: minmax(0, 1fr) 12px; align-items: center; gap: 8px; min-height: 25px; padding: 3px 8px; border-radius: 5px; cursor: pointer; box-sizing: border-box; }
+.langpop .lrow:hover { background: var(--row-hover); }
+.langpop .lrow.act { background: color-mix(in srgb, var(--blue) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 55%, transparent); }
+.langpop .lnm { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.langpop .ln { font-weight: 550; }
+.langpop .le { color: var(--muted); font-size: var(--fs-small); }
+.langpop .lck { width: 12px; height: 12px; color: var(--blue); visibility: hidden; }
+.langpop .lrow[aria-selected=true] .lck { visibility: visible; }
+.langpop .lnone { padding: 12px 8px; color: var(--muted); }
+.langpop .lsr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+[dir=rtl] .langpop .lnm { unicode-bidi: isolate; }
 .seg { grid-row: 1 / span 2; grid-column: 2; display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
 .seg button { height: 30px; padding: 0 12px; border: 0; border-inline-start: 1px solid var(--line); background: var(--panel); color: var(--muted); font: 500 var(--fs) var(--ui-font); cursor: pointer; }
 .seg button:first-child { border-inline-start: 0; }
@@ -3766,8 +3810,6 @@ const shareOn = () => !!(ui.status?.share ?? ui.status?.dev);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 const ui = { acting: new Map(), gacting: new Map(), running: new Set(), launched: new Map(), runWatch: new Map(), need: null, probed: new Map(), probing: new Set(), why: new Map(), startErr: {}, fixed: null, openTab: null, listening: new Map(), starting: new Map(), scans: new Map(), scanf: { sev: "", fix: false, own: false }, view: "containers", vm: "stopped", containers: [], images: [], volumes: [], volSizes: {}, volSizesLoading: false, volSizesAt: 0, volSizesKey: "", volSizesInFlight: 0, networks: [], sort: { images: { key: "pulled", desc: true } }, filter: "", suffix: "kiri.localhost", collapsed: new Set(), res: null, resDraft: {}, storage: null, stErr: "", stReclaiming: false, stReclaimed: null, stPruning: false, stPruned: null, bset: null, bsetDraft: null, vmnet: null, shellPath: null, shellPathBusy: false, proxy: null, pxDraft: {}, rports: null, rpDraft: {}, rpAt: 0, regcfg: null, regBase: null, regDraft: { insecure: [], mirrors: [] }, regAdd: { insecure: "", mirrors: "" }, dockersock: null, sockTaking: false, ctxSwitching: false,
-const VIEW_LABEL = { containers: "Containers", images: "Images", volumes: "Volumes", networks: "Networks", builds: "Builds", pods: "Pods", services: "Services", settings: "Settings", share: "Share", notes: "Notes", compose: "Compose", projects: "Projects" };
-
   imp: { sources: null, source: null, inv: null, picked: { images: new Set(), volumes: new Set(), containers: new Set() }, steps: {}, running: false, summary: "" },
   upd: null, engineStale: null, staleHidden: false, restarting: null,
   forgeCheck: null, forgeUpdating: false, forgeUpdatingTarget: "", forgeCardHidden: false, forgeHiddenVer: "", forgeSnoozing: false, forgeJustUpdated: null,
@@ -3777,6 +3819,74 @@ const VIEW_LABEL = { containers: "Containers", images: "Images", volumes: "Volum
   notes: { items: null, tree: null, open: {}, folder: "", id: "", title: "", body: "", collected: false, mode: "preview", dirty: false, saving: false, confirmDel: false, renaming: null, creating: null, drag: null, ctx: null },
   // Per-image Markdown remarks (~/.kiri/img-notes.json).
   imgNotes: new Set(), imgNoteDlg: null };
+const VIEW_LABEL = { containers: "Containers", images: "Images", volumes: "Volumes", networks: "Networks", builds: "Builds", pods: "Pods", services: "Services", settings: "Settings", share: "Share", notes: "Notes", compose: "Compose", projects: "Projects" };
+/* Docker / registry error fragments (English) mapped through tr() for display. */
+const ERR_PHRASES = [
+  "repository does not exist or may require 'docker login'",
+  "the API server didn't answer; asking again shortly",
+  "pull access denied for ",
+  "registry mirrors failed",
+  "manifest failed digest check",
+  "incorrect username or password",
+  "unexpected manifest: ",
+  "TLS handshake timeout",
+  "no registry endpoint",
+  "timeout: connect",
+  "connection refused",
+  "connection reset",
+  "network error: ",
+  " returned HTTP ",
+  "network error",
+  "pull cancelled",
+  "no such host",
+  "i/o timeout",
+  "timed out",
+].sort((a, b) => b.length - a.length);
+function trErr(text) {
+  if (text == null) return "";
+  let s = String(text);
+  if (!s) return s;
+  const exact = tr(s);
+  if (exact !== s) return exact;
+  let m;
+  if ((m = /^Couldn't find an image called (.+)\. Check the name; if it's private, sign in with docker login\.$/.exec(s)))
+    return tr("Couldn't find an image called {name}. Check the name; if it's private, sign in with docker login.", { name: m[1] });
+  if ((m = /^([^\s].*?) has no tag (.+)\.$/.exec(s)) && !/:\s/.test(m[1]))
+    return tr("{repo} has no tag {tag}.", { repo: m[1], tag: m[2] });
+  for (const en of ERR_PHRASES) {
+    if (!s.includes(en)) continue;
+    const loc = tr(en);
+    if (loc !== en) s = s.split(en).join(loc);
+  }
+  return s;
+}
+function paintChrome() {
+  const code = resolveLang(prefs.lang);
+  document.documentElement.lang = code === "zh-Hans" ? "zh-CN" : code === "zh-Hant" ? "zh-TW" : code;
+  document.documentElement.dataset.lang = code;
+  document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = tr(el.getAttribute("data-i18n")); });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+    const s = tr(el.getAttribute("data-i18n-title"));
+    el.title = s; el.setAttribute("aria-label", s);
+  });
+  document.querySelectorAll("[data-i18n-aria]").forEach((el) => { el.setAttribute("aria-label", tr(el.getAttribute("data-i18n-aria"))); });
+  $("vm-name").textContent = tr(VM);
+  $("pp")?.setAttribute("aria-label", tr("Pull an image"));
+  paintSearchPlaceholder();
+  themeBtn();
+  paintEngine();
+  htPaintChrome();
+}
+function paintSearchPlaceholder() {
+  const el = $("gq"); if (!el) return;
+  const v = ui.view;
+  el.placeholder = v === "notes" ? tr("Search notes…")
+    : v === "projects" ? tr("Search {view}…", { view: tr("Projects") })
+    : v === "compose" && !ui.detail && !cmp.open ? tr("Search {view}…", { view: tr("Compose") })
+    : ["containers", "images", "volumes", "networks", "builds", "pods", "services"].includes(v) && !ui.detail && !ui.imgd
+    ? tr("Search {view}…", { view: tr(v) })
+    : tr("Search Kiri…");
+}
 function resetPicks() { ui.imp.picked = { images: new Set(), volumes: new Set(), containers: new Set() }; ui.imp.steps = {}; ui.imp.summary = ""; }
 // Asleep is ready: the VM sleeps after a minute with nothing running and the next
 // request wakes it in milliseconds, so it reads as Ready with Stop, never as stopped
@@ -4678,6 +4788,64 @@ function levelOf(line) {
   return "";
 }
 const shown = (div, f, lvl) => (!f || (div.dataset.raw || div.textContent).toLowerCase().includes(f)) && (!lvl || div.dataset.lvl === lvl);
+const LOG_LEVEL_OPTS = () => [["", tr("All levels")], ["error", tr("Error")], ["warn", tr("Warn")], ["info", tr("Info")], ["debug", tr("Debug")]];
+const logSortInner = (newest) => `${newest ? tr("Newest first") : tr("Oldest first")} <span aria-hidden="true">${newest ? "↓" : "↑"}</span>`;
+const logSortBtn = (newest, attr) => btn(logSortInner(newest), `${attr} aria-pressed="${Boolean(newest)}"`);
+function logToolbarHtml({ prefix, filter, level, follow, newest = false, sortAttr = "", left = "", right = "", reloadAttr = "", clearAttr }) {
+  return `<div class="logbar">${left}<input class="field" id="${prefix}-filter" placeholder="${tr("Find in logs")}" spellcheck="false" value="${esc(filter)}">
+    <select id="${prefix}-level" aria-label="${tr("Level")}">${LOG_LEVEL_OPTS().map(([v, l]) => `<option value="${v}"${level === v ? " selected" : ""}>${l}</option>`).join("")}</select>
+    <span class="logcount" id="${prefix}-count"></span>
+    <span class="spacer" style="flex:1"></span>
+    ${right}<label class="toggle"><input type="checkbox" id="${prefix}-follow"${follow ? " checked" : ""}> ${tr("Follow")}</label>${sortAttr ? logSortBtn(newest, sortAttr) : ""}${reloadAttr ? btn(tr("Reload"), reloadAttr) : ""}${btn(tr("Clear"), clearAttr)}</div>`;
+}
+function updateLogCount(el, countId, d) {
+  const cnt = $(countId);
+  if (!cnt || !d) return;
+  const all = el.childElementCount;
+  const showing = d.logFilter || d.logLevel ? (el._shown ?? all) : all;
+  cnt.textContent = d.logFilter || d.logLevel ? tr("{showing} of {all} lines", { showing: showing.toLocaleString(), all: all.toLocaleString() }) : tr("{all} lines", { all: all.toLocaleString() });
+}
+function appendLogParts(el, countId, d, partial, nextN, parts) {
+  const newest = Boolean(d.logNewest);
+  const pinned = newest ? el.scrollTop < 40 : el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  const prevHeight = el.scrollHeight, prevTop = el.scrollTop;
+  const filter = d.logFilter.toLowerCase(), level = d.logLevel;
+  const frag = document.createDocumentFragment();
+  let addedShown = 0;
+  for (const p of parts) {
+    const key = Boolean(p.e);
+    const lines = ((partial[key] || "") + p.t.replace(ansi, "").replace(/\r\n/g, "\n")).split("\n");
+    partial[key] = lines.pop();
+    for (const line of lines) {
+      const div = document.createElement("div");
+      const lvl = levelOf(line);
+      div.dataset.lvl = lvl || "none";
+      if (lvl && lvl !== "info") div.className = `lvl-${lvl}`;
+      else if (p.e) div.className = "err";
+      div.textContent = line || " ";
+      div.dataset.n = nextN();
+      if (shown(div, filter, level)) addedShown++;
+      else div.classList.add("hide");
+      if (newest) frag.prepend(div);
+      else frag.append(div);
+    }
+  }
+  el._shown = (el._shown ?? el.childElementCount) + addedShown;
+  if (newest) el.prepend(frag);
+  else el.append(frag);
+  while (el.childElementCount > LOG_MAX) {
+    const drop = newest ? el.lastElementChild : el.firstElementChild;
+    if (!drop.classList.contains("hide")) el._shown--;
+    drop.remove();
+  }
+  if (newest) {
+    if (d.follow && (pinned || parts.length > 50)) el.scrollTop = 0;
+    else if (prevTop > 0) el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+  } else if (d.follow && pinned || d.follow && parts.length > 50) {
+    el.scrollTop = el.scrollHeight;
+  }
+  updateLogCount(el, countId, d);
+}
 const logEsc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 /* Timestamp + level tokens coloured; optional find hits marked. */
 function paintLog(line, filter) {
@@ -5086,117 +5254,47 @@ function renderDetail() {
     if (keepLogs) syncLogBar(d);
     else setPrompt();
     return;
-  const tabs = DTABS.map(([id, label]) => `<button data-dtab="${id}" aria-current="${d.tab === id}">${tr(label)}</button>`).join("");
-  // The name and its state on top; under it, what it's made of, labelled: Image, ID, Compose.
-  const id = String(c.ImageID || "").startsWith("sha256:") ? c.ImageID : "";
-  const facts = [[tr("Image"), `<span title="${esc(c.Image)}">${esc(refLabel(c.Image))}</span>`],
-    id && [tr("ID"), `<span class="mono" title="${esc(id)}">sha256:${esc(id.slice(7, 19))}</span>${copyBtn(id, tr("image ID"))}`],
-    project && ["Compose", `<span class="cproj"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH.stack}"/></svg>${esc(project)}</span>`]].filter(Boolean);
-  const heading = `<div class="dhead">
-      <div class="tile-wrap">${tile(c.icon, "cube")}${reachable ? `<span class="kbadge" title="${tr("Reachable at {url}", { url: esc(domain) })}">${KDOT}</span>` : ""}</div>
-      <div class="who"><b>${esc(d.name)}</b></div>
-      ${statusPill(c)}
-      ${reachable ? localChip(domain) + copyBtn(domain, tr("address")) : ""}
-      ${shareChip(d.name)}
-      <dl class="dfacts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
-    </div>
-    <div class="dtabs" role="tablist">${tabs}<span class="spacer"></span><span class="dacts">
-      ${shareBtn(c, d.name, true)}
-      ${reachable ? ibtn("open", tr("Open {url}", { url: esc(domain) }), `data-open="${esc(domain)}"`) : ""}
-      ${up ? lbtn("restart", tr("Restart"), `data-c="restart" data-id="${esc(c.Id)}"`) : ""}
-      ${up ? lbtn("stop", tr("Stop"), `data-c="stop" data-id="${esc(c.Id)}"`, "halt") : lbtn("play", tr("Start"), `data-c="start" data-id="${esc(c.Id)}"`, "go")}
-      ${isKiriK8s(c) || project ? "" : lbtn("trash", tr("Remove"), `data-c="remove" data-id="${esc(c.Id)}"`, "danger")}
-      ${btn("⋯", `data-more="${esc(c.Id)}"${project ? ` data-noremove${cmpProject(project)?.error === CMP_NO_COMPOSE_FILE ? "" : ` data-mfile="${pe}" data-svc="${esc(c.Labels?.["com.docker.compose.service"] || "")}"`}` : ""} title="${tr("More")}" aria-label="${tr("More actions for {name}", { name: esc(d.name) })}" aria-haspopup="menu"`, "more")}
-    </span></div>
-    ${c.State === "exited" && c.KiriOOMKilled ? oomLine(tr("Stopped: out of memory"), c.KiriFinishedAt ? tr("{time} ago, when the VM's {mem} ran out.", { time: since(c.KiriFinishedAt), mem: memText(ui.mem?.ceiling || 0) }) : tr("when the VM's {mem} ran out.", { mem: memText(ui.mem?.ceiling || 0) }),
-      btn(tr("Start again"), `data-c="start" data-id="${esc(c.Id)}"`) + btn(tr("More memory"), "data-memmore")) : ""}
-    ${fixPanel(c)}`;
-  const content = $("content");
-  let body = $("dbody");
-  if (body?.parentNode === content && body.dataset.cid === c.Id) {
-    if (heading !== body._head) { morphBefore(content, body, heading); body._head = heading; }
-  } else {
-    content.innerHTML = `${heading}<div id="dbody" data-cid="${esc(c.Id)}"></div>`;
-    body = $("dbody");
-    body._head = heading;
-
   }
   $("content").innerHTML = `${detailChrome(c, d)}<div id="dbody"></div>`;
   const dbody = $("dbody");
   watchStats();
   if (d.focusFix && $("fix-val")) { d.focusFix = false; $("fix-val").focus(); }
-  if (d.tab !== "logs" && logEl.parentNode === body) d._logTop = logEl.scrollTop;
   if (d.tab === "overview") {
-    const ovHtml = overview(c, d.info);
-    if (body.dataset.tab === "overview") {
-      if (running && statsEl.parentNode !== body) { body.prepend(statsEl); if (!statsEl.childElementCount) drawStats(); }
-      else if (!running && statsEl.parentNode === body) statsEl.remove();
-      if (ovHtml === body._ovHtml || (!!d.env === body._hasEnv && hasSelectionIn(body))) return;
-      const cTop = content.scrollTop, ed = body.querySelector(".env-diff"), edTop = ed?.scrollTop || 0, edLeft = ed?.scrollLeft || 0;
-      morphAfter(body, running ? statsEl : null, ovHtml);
-      content.scrollTop = cTop;
-      const edNow = body.querySelector(".env-diff");
-      if (edNow) { edNow.scrollTop = edTop; edNow.scrollLeft = edLeft; }
-    } else {
-      body.dataset.tab = "overview"; delete body.dataset.logs; body._fvHtml = ""; body._termBar = "";
-      body.innerHTML = ovHtml;
-      if (running) { body.prepend(statsEl); if (!statsEl.childElementCount) drawStats(); }
-    }
-    body._ovHtml = ovHtml; body._hasEnv = !!d.env;
-  } else if (d.tab === "logs") {
-    const keepLogs = body.dataset.tab === "logs" && body.dataset.logs === c.Id && logEl.parentNode === body;
-    if (keepLogs) logCount();
-    else {
-      body.dataset.tab = "logs"; body.dataset.logs = c.Id; body._ovHtml = ""; body._fvHtml = ""; body._termBar = "";
-      body.innerHTML = logToolbarHtml({ prefix: "log", filter: d.logFilter, level: d.logLevel, follow: d.follow, newest: d.logNewest, sortAttr: "data-logsort", clearAttr: "data-logclear" });
-      body.append(logEl);
-      logCount();
-      $("log-filter").addEventListener("input", (ev) => { d.logFilter = ev.target.value; filterLogs(); });
-      $("log-level").addEventListener("change", (ev) => { d.logLevel = ev.target.value; filterLogs(); });
-      $("log-follow").addEventListener("change", (ev) => { d.follow = ev.target.checked; if (d.follow) logEl.scrollTop = d.logNewest ? 0 : logEl.scrollHeight; });
-      if (d.follow) logEl.scrollTop = d.logNewest ? 0 : logEl.scrollHeight;
-      else if (d._logTop != null) logEl.scrollTop = d._logTop;
-    }
-
+    dbody.innerHTML = overview(c, d.info);
+    if (running) { dbody.prepend(statsEl); if (!statsEl.childElementCount) drawStats(); }
+  }
+  else if (d.tab === "logs") {
+    const levels = [["", "All levels"], ["error", "Error"], ["warn", "Warn"], ["info", "Info"], ["debug", "Debug"]];
+    const atEnd = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 48;
+    logEl.classList.toggle("nowrap", d.logWrap === false);
+    dbody.innerHTML = `<div class="logbar"><input class="field" id="log-filter" placeholder="${tr("Find in logs")}" spellcheck="false" value="${esc(d.logFilter)}" autocomplete="off">
+      <span class="lognav"><button type="button" class="btn sm" id="log-prev" title="${tr("Previous match")}" aria-label="${tr("Previous match")}">↑</button>
+      <button type="button" class="btn sm" id="log-next" title="${tr("Next match")}" aria-label="${tr("Next match")}">↓</button></span>
+      <select id="log-level" aria-label="${tr("Level")}">${levels.map(([v, l]) => `<option value="${v}"${d.logLevel === v ? " selected" : ""}>${tr(l)}</option>`).join("")}</select>
+      <span class="logcount" id="log-count"></span>
+      <span class="spacer" style="flex:1"></span>
+      <label class="toggle" title="${tr("Wrap lines")}"><input type="checkbox" id="log-wrap"${d.logWrap !== false ? " checked" : ""}> ${tr("Wrap lines")}</label>
+      <label class="toggle"><input type="checkbox" id="log-follow"${d.follow ? " checked" : ""}> ${tr("Follow")}</label>
+      <button type="button" class="btn sm" id="log-jump" data-logjump${atEnd || d.follow ? " hidden" : ""}>${tr("Jump to latest")}</button>
+      ${btn("Copy", "data-logcopy")}
+      ${btn("Clear", "data-logclear")}
+      <button type="button" class="btn sm" data-logopen title="${tr("Open log file")}" aria-label="${tr("Open log file")}"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH.folder}"/></svg>${tr("Open log file")}</button></div>`;
+    dbody.append(logEl);
+    logCount();
+    bindLogBar(d);
+    if (d.follow) logEl.scrollTop = logEl.scrollHeight;
   } else if (d.tab === "terminal") {
     dbody.innerHTML = running
       ? `<div class="logbar"><span class="muted">${tr("Runs each command with <span class=\"mono\">sh -c</span> in {name}; <span class=\"mono\">cd</span> carries over. ↑ and ↓ go through earlier commands.", { name: esc(d.name) })}</span><span style="flex:1"></span>${btn("Open in Terminal", "data-terminal", "primary")}</div>`
       : `<div class="logbar"><span class="muted">${tr("Start the container to run commands in it.")}</span></div>`;
-    const keepTerminal = body.dataset.tab === "terminal" && running && termEl.parentNode === body;
-    if (keepTerminal) {
-      if (toolbar !== body._termBar) { body.firstElementChild.outerHTML = toolbar; body._termBar = toolbar; }
-    } else if (body.dataset.tab !== "terminal" || running || body._termBar !== toolbar || termEl.parentNode === body) {
-      body.dataset.tab = "terminal"; delete body.dataset.logs; body._ovHtml = ""; body._fvHtml = ""; body._termBar = toolbar;
-      body.innerHTML = toolbar;
-      if (running) body.append(termEl);
-    }
-    if (running) { setPrompt(); probePrompt(); }
-  } else {
-    const fvHtml = filesView(d), fileState = `${d.files.path}|${d.files.selected || ""}`;
-    if (body.dataset.tab === "files") {
-      if (fvHtml === body._fvHtml || (fileState === body._fileState && hasSelectionIn(body))) return;
-      const cTop = content.scrollTop;
-      const listPane = body.querySelector(".fileview > div:first-child"), lTop = listPane?.scrollTop || 0, lLeft = listPane?.scrollLeft || 0;
-      const sameFile = !!d.files.selected && d.files.selected === body._fileSel;
-      const pv = sameFile ? body.querySelector(".preview-pane .console") : null, pTop = pv?.scrollTop || 0, pLeft = pv?.scrollLeft || 0;
-      morph(body, fvHtml);
-      content.scrollTop = cTop;
-      const listNow = body.querySelector(".fileview > div:first-child");
-      if (listNow) { listNow.scrollTop = lTop; listNow.scrollLeft = lLeft; }
-      const pvNow = sameFile ? body.querySelector(".preview-pane .console") : null;
-      if (pvNow) { pvNow.scrollTop = pTop; pvNow.scrollLeft = pLeft; }
-    } else {
-      body.dataset.tab = "files"; delete body.dataset.logs; body._ovHtml = ""; body._termBar = "";
-      body.innerHTML = fvHtml;
-    }
-    body._fvHtml = fvHtml; body._fileState = fileState; body._fileSel = d.files.selected || "";
-  }
-
+    if (running) { dbody.append(termEl); setPrompt(); probePrompt(); }
+  } else dbody.innerHTML = filesView(d);
 }
 
 /* Pretty-print a stored docker run for display / copy. Flatten old `\`
    continuations, drop lone `\` tokens, then re-break by shell tokens so a
    quoted `sh -c '… -p …'` is never split (regex flag matching used to). */
+
 function formatStartCommand(text) {
   const raw = String(text || "").replace(/\r\n/g, "\n").trim();
   if (!raw) return "";
@@ -5318,9 +5416,6 @@ const tlsHost = (h) => {
 // names the TLS resolver refuses fall back to HTTP if the HTTP router serves.
 // The Mac menu's local_url (mod.rs) and the engine (own_name) apply the same rule.
 function localUrl(c, name) {
-  const chosen = (c.Labels?.["dev.kiri.domain"] || "").split(",")[0].trim().replace(/\.kiri\.local(host)?$/, "");
-  const project = c.Labels?.["com.docker.compose.project"];
-  return `${ui.https ? "https" : "http"}://${chosen || (project ? `${c.Labels["com.docker.compose.service"]}.${project}` : name)}.${ui.suffix}`;
   const label = String(c.Labels?.["dev.kiri.domain"] || "").trim();
   const project = c.Labels?.["com.docker.compose.project"], service = c.Labels?.["com.docker.compose.service"];
   const host = (label ? label.split(",")[0].trim().toLowerCase().replace(/\.kiri\.local(host)?$/, "")
@@ -5331,7 +5426,6 @@ function localUrl(c, name) {
   if (r && (r.running === false || r.serving === false)) return "";
   const pn = Number(r?.port), port = r && pn && r.port !== r.default ? `:${pn}` : "";
   return `${scheme}://${fqdn}${port}`;
-
 }
 
 /* The tiny Kiri: the mark's body, lid and eyes. */
@@ -5957,7 +6051,9 @@ function buildsPane() {
       <div class="seg" role="group" aria-label="${tr("Build with")}"><button data-bw="docker" aria-pressed="${!kiri}">Docker</button><button data-bw="kiri" aria-pressed="${kiri}">Kiri</button></div></div>
     ${note}
     ${builderPref()}
-    <p class="muted">${tr("{kiri} always builds on Kiri. A switch applies at once, in terminals already open too. Switching back to Docker puts docker's build settings back as they were before Kiri changed them.", { kiri: cmd("kiri build") })}</p>
+    ${builderSettingsPrefs()}
+    ${nativePref()}
+    <p class="muted">${tr("{cmd} always builds on Kiri. A switch applies at once, in terminals already open too. Switching back to Docker puts docker's build settings back as they were before Kiri changed them.", { cmd: cmd("kiri build") })}</p>
   </div>`;
 }
 
@@ -6128,14 +6224,6 @@ function mirrorsFieldBind(ta) {
   ta.addEventListener("scroll", () => { ui.mirrorsScroll = ta.scrollTop; }, { passive: true });
 }
 
-/* Settings → Network: the proxy for pulls and, if wanted, for containers;
-   plus Docker Hub registry mirrors (`~/.kiri/daemon.json`). */
-    ${builderSettingsPrefs()}
-    ${nativePref()}
-    <p class="muted">${tr("{cmd} always builds on Kiri. A switch applies at once, in terminals already open too. Switching back to Docker puts docker's build settings back as they were before Kiri changed them.", { cmd: cmd("kiri build") })}</p>
-  </div>`;
-}
-
 /* Settings → Network: Docker's default socket + CLI binding, and the proxy. */
 function dockerSockRows() {
   const app = ui.status?.app || "Kiri";
@@ -6263,7 +6351,7 @@ function enginePane() {
   const busy = shown === "booting" || shown === "stopping" || shown === "restarting";
   const btn = off ? `<button class="btn primary" data-vmpower="start"${busy ? " disabled" : ""}>${tr("Start engine")}</button>`
     : `<button class="btn danger solid" data-vmpower="stop"${busy ? " disabled" : ""}>${tr("Turn off engine")}</button>`;
-  return `<div class="pane"><h3>${tr(VM)}</h3><div class="pref"><span class="t">${vmLabels()[shown] ?? "—"}</span><span class="d">${d}</span><span class="pact">${btn}</span></div></div>`;
+  return `<div class="pane"><h3>${tr(VM)}</h3><div class="pref"><span class="t">${vmLabels[shown] != null ? tr(vmLabels[shown]) : "—"}</span><span class="d">${d}</span><span class="pact">${btn}</span></div></div>`;
 }
 
 function resourcesPane() {
@@ -6529,6 +6617,53 @@ function storageConfirm(c) {
   goBtn.focus();
 }
 
+const REG_KEY = { insecure: "insecure-registries", mirrors: "registry-mirrors" };
+const rpChanged = () => ui.rports && !ui.rports.error && ["http", "https"].some((k) => ui.rpDraft[k] !== undefined && +ui.rpDraft[k] !== ui.rports[k].port);
+function routerPortsPref() {
+  const r = ui.rports;
+  if (!r) return "";
+  if (r.error) return `<div class="pref"><span class="t">${tr("Ports")}</span><span class="d">${tr("Start Kiri to change the ports names answer on.")}</span></div>`;
+  const mono = (t) => `<span class="mono">${esc(String(t))}</span>`;
+  const field = (k, label) => `<label title="${label}"><span>${label}</span><input id="rp-${k}" type="number" min="1" max="65535" inputmode="numeric" aria-label="${label}" value="${esc(String(ui.rpDraft[k] ?? r[k].port))}"${r[k].env ? " disabled" : ""}></label>`;
+  const notes = ["http", "https"].flatMap((k) => [
+    r[k].env ? tr("{var} sets the {kind} port, so it can't be changed here.", { var: mono(r[k].env), kind: k.toUpperCase() }) : "",
+    r[k].running === false ? tr("{kind} names are off: port {port} is in use. Pick another.", { kind: k.toUpperCase(), port: mono(r[k].port) })
+      : !r[k].serving ? tr("{kind} names are paused: a container has port {port}.", { kind: k.toUpperCase(), port: mono(r[k].port) }) : "",
+  ]).filter(Boolean);
+  const url = `http://web.${ui.suffix}:${r.http.port === 8080 ? 8081 : 8080}`;
+  return `<div class="pref"><span class="t">${tr("Ports")}</span><span class="d">${tr("Names answer on {http} and {https}. Pick other ports when another app needs these; links then carry the port, like {url}.", { http: mono(r.http.port), https: mono(r.https.port), url: mono(url) })}</span>
+      <div class="rports">${field("http", "HTTP")}${field("https", "HTTPS")}<button class="btn primary" data-saverp${rpChanged() ? "" : " disabled"}>${tr("Change ports")}</button></div></div>
+    <p class="muted rp-notes">${notes.length ? notes.join(" ") + " " : ""}${tr("A container that publishes one of these ports gets it; names on that port pause until it lets go.")}</p>`;
+}
+function regListPane(k) {
+  const c = ui.regcfg, title = k === "insecure" ? tr("Insecure registries") : tr("Registry mirrors");
+  if (!c) return `<div class="pane"><h3>${title}</h3><p class="muted">${tr("Loading…")}</p></div>`;
+  if (c.error) return `<div class="pane"><h3>${title}</h3><p class="muted">${tr("Start Kiri to change its registry settings. ({error})", { error: esc(c.error) })}</p></div>`;
+  const draft = ui.regDraft[k];
+  const rows = draft.length
+    ? draft.map((v, i) => `<div class="pref"><span class="t mono">${esc(v)}</span><button class="btn" data-regdel="${k}:${i}">${tr("Remove")}</button></div>`).join("")
+    : `<p class="muted">${k === "insecure" ? tr("None: every registry is checked over HTTPS.") : tr("No mirrors yet: Docker Hub images come from Docker Hub itself.")}</p>`;
+  const changed = JSON.stringify(draft) !== JSON.stringify(c[REG_KEY[k]] || []);
+  const about = k === "insecure"
+    ? tr("Registries reached without a verified certificate (self-signed, or plain HTTP). Kiri tries HTTPS without checking the certificate, then HTTP. Only the hosts and networks listed; every other registry is checked as usual.")
+    : tr("Docker Hub images pull through these in order; the first that has the image answers, and Docker Hub itself is the fallback. Other registries are pulled directly.");
+  const label = k === "insecure" ? tr("Host or network") : tr("Mirror address");
+  const hint = k === "insecure" ? "registry.lan:5000" : "MIRROR_URL";
+  const foot = k === "mirrors" ? `<p class="muted">${tr("Kept in {path} with Docker's names, for docker pull, push, login and build. Docker Desktop's file is left alone.", { path: `<span class="mono">${esc(c.path || "~/.kiri/daemon.json")}</span>` })}</p>${(c.problems || []).map((x) => `<p class="muted" role="alert">${tr("Skipped: {problem}", { problem: esc(x) })}</p>`).join("")}` : "";
+  return `<div class="pane"><h3>${title}</h3>
+    <p class="muted">${about}</p>
+    ${rows}
+    <div class="res-foot" style="margin-top:14px"><input class="field mono" id="reg-${k}" style="flex:1;max-width:420px" aria-label="${label}" value="${esc(ui.regAdd[k])}" placeholder="${hint}" spellcheck="false" autocomplete="off"><button class="btn" data-regadd="${k}">${tr("Add")}</button><span style="flex:1"></span><button class="btn primary" data-regsave="${k}"${changed ? "" : " disabled"}>${tr("Save")}</button></div>
+    ${foot}</div>`;
+}
+function regListAdd(k) {
+  const v = (ui.regAdd[k] || "").trim();
+  if (!v) return;
+  if (!ui.regDraft[k].includes(v)) ui.regDraft[k].push(v);
+  ui.regAdd[k] = "";
+  render();
+}
+
 function renderSettings() {
   // Pull any in-progress daemon.json edit before building HTML / comparing.
   const liveMirrors = $("px-mirrors");
@@ -6699,6 +6834,11 @@ function renderSettings() {
     $("res-save").disabled = !resChanged();
   });
   $("pref-font")?.addEventListener("change", (ev) => setPref("font", ev.target.value));
+  $("pref-lang")?.addEventListener("change", (ev) => setPref("lang", ev.target.value));
+  $("pref-lang-btn")?.addEventListener("click", (ev) => langPop(ev.currentTarget));
+  $("pref-lang-btn")?.addEventListener("keydown", (ev) => { if ((ev.key === "ArrowDown" || ev.key === "ArrowUp") && !ev.metaKey && !ev.ctrlKey && !langPopState.close) { ev.preventDefault(); langPop(ev.currentTarget); } });
+  // A list left open over a page that's gone (another view) closes; over the page drawn again, it stays.
+  if (langPopState.close) $("pref-lang-btn")?.setAttribute("aria-expanded", "true");
   $("pref-mono")?.addEventListener("change", (ev) => setPref("mono", ev.target.value));
   $("bld-cache")?.addEventListener("input", (ev) => {
     const v = +ev.target.value;
@@ -6727,6 +6867,9 @@ function show(view) {
   if (view === "builds") send("builds");
   if (view === "volumes") requestVolumeSizes();
   if (view === "compose") { cmp.open = null; cmp.asked = 0; cmpAsk(); }
+  if (view === "projects") { proj.open = null; proj.asked = 0; projAsk(); }
+  if (view === "notes") { ui.notes.confirmDel = false; send("notes"); }
+  if (view === "images") send("imgnotes");
   if (view === "usb") usbPoll();
   if (view === "share") { send("shares"); send("shareusage"); shPoll(); }
   if (view === "settings") { if (!fontLists.families.length) send("fonts"); send("about"); send("logins"); send("resources"); send("storage"); send("dockersock"); send("proxy"); send("vmnet"); send("buildersettings"); send("nativebuild"); send("shellpath"); send("registryconfig"); send("routerports"); if (!ui.imp.sources) send("importsources"); if (prefs.tab === "diagnostics") diagOpen(); }
@@ -6965,6 +7108,18 @@ function ports(c, first) {
   return `${all.slice(0, first).map(link).join(" ")} <button class="port-more" data-detail="${esc(c.Id)}" title="${esc(rest.map((p) => `${p.PublicPort}→${p.PrivatePort}`).join("\n"))}">${tr("+{n} more", { n: rest.length })}</button>`;
 }
 
+const listLayout = (v) => ((prefs.listLayout || {})[v] === "grid" ? "grid" : "list");
+function viewModeToggle(v) {
+  if (v !== "containers" && v !== "images" && v !== "compose") return "";
+  const mode = listLayout(v);
+  const btn = (id, icon, label) => `<button type="button" data-vmode="${id}" aria-pressed="${mode === id}" title="${tr(label)}" aria-label="${tr(label)}">${svgOf(icon)}</button>`;
+  return `<div class="vmode" role="group" aria-label="${tr("Layout")}">${btn("list", "list", "List")}${btn("grid", "squares", "Grid")}</div>`;
+}
+function setListLayout(v, mode) {
+  if (listLayout(v) === mode) return;
+  setPref("listLayout", { ...(prefs.listLayout || {}), [v]: mode });
+}
+
 const CONTAINER_SORT = {
   name: (c) => c.Names[0].replace(/^\//, ""), image: (c) => c.Image, state: (c) => c.State,
   ports: (c) => Math.min(...(c.Ports || []).map((p) => p.PublicPort || Infinity), Infinity),
@@ -6983,8 +7138,12 @@ function renderContainers() {
     <h3>${link(trn(inCmp, "Your only container is in a <a>Compose project</a>", "All {n} containers are in <a>Compose projects</a>"))}</h3></div></div>`);
   if (!kept("containers").length) return renderEmpty("containers");
   if (!items.length) return noMatch();
-  table(CTR_COLS(), items.map((c) => containerRow(c)), "containers", undefined,
-    inCmp ? `<p class="ctr-more">${link(trn(inCmp, "{n} more in a <a>Compose project</a>", "{n} more in <a>Compose projects</a>"))}</p>` : "");
+  const more = inCmp ? `<p class="ctr-more">${link(trn(inCmp, "{n} more in a <a>Compose project</a>", "{n} more in <a>Compose projects</a>"))}</p>` : "";
+  if (listLayout("containers") === "grid") {
+    morph($("content"), `<div class="ggrid-wrap" data-view="containers" tabindex="0">${gridSelectBar("containers")}<div class="ggrid">${items.map((c) => containerCard(c)).join("")}</div></div>${more}`);
+    return;
+  }
+  table(CTR_COLS(), items.map((c) => containerRow(c)), "containers", undefined, more);
 }
 
 
@@ -7105,6 +7264,7 @@ const cmpProject = (name) => cmp.list?.projects?.find((p) => p.name === name);
 const cmpMember = (p, svc) => p.containers.find((c) => c.service === svc);
 // The project page's buttons: Restart all, Start all or Stop all, Remove project; ⋯ only while
 // it runs in part, for Stop all. One opened from its file and never started: Remove from the list on the trash.
+const restart0 = () => ibtn("restart", tr("Start it to restart it"), "disabled", "ghost");
 function cmpProjBtns(p) {
   const c = cmpCounts(p), pe = esc(p.name), g = (a) => `data-g="${a}" data-project="${pe}"`, roll = (a) => ui.gacting.get(p.name)?.action === a ? " rolling" : "";
   return p.fresh ? ["", "", ibtn("trash", tr("Remove from the list"), `data-cmpforget="${pe}"`), ""]
@@ -7390,20 +7550,6 @@ function cmpTab(p) {
     spanRows(); fitColumns();
   } else if (cmp.tab === "logs") {
     if (!cmp.logs) { send("composelogs", { name: p.name }); cmp.logs = { loading: true }; }
-    const lines = cmp.logs.lines || [];
-    // One service at a time: merged project logs are hard to read. Prefer the
-    // file's service order, then any name that only appears in the log stream.
-    const fromFile = (p.services || []).map((s) => s.name);
-    const fromRun = ui.containers.filter((c) => cmpOf(c) === p.name).map((c) => c.Labels?.["com.docker.compose.service"]).filter(Boolean);
-    const fromLog = lines.map((l) => l.svc).filter(Boolean);
-    const svcs = [...new Set([...fromFile, ...fromRun, ...fromLog])];
-    if (svcs.length && (!cmp.logSvc || !svcs.includes(cmp.logSvc))) cmp.logSvc = svcs[0];
-    const svc = cmp.logSvc, shown = svc ? lines.filter((l) => l.svc === svc) : lines;
-    const pills = svcs.map((s, i) => `<button class="ltab" data-cmplogsvc="${esc(s)}" aria-pressed="${svc === s}"><i class="dot" style="background:var(--c${i % 5})"></i>${esc(s)}<span class="n">${lines.filter((l) => l.svc === s).length || ""}</span></button>`).join("");
-    morph(el, `<div class="logbar"><span class="ltabs cmp-logsvcs">${pills}</span>${btn(tr("Refresh"), "data-cmplogs")}</div><div class="cmp-logs">${cmp.logs.loading ? `<p>${cmpSpin()}</p>` : cmp.logs.error ? `<p class="warn">${esc(cmp.logs.error)}</p>` : !svcs.length ? `<p class="muted">${tr("No logs yet.")}</p>` : !shown.length ? `<p class="muted">${tr("No logs yet.")}</p>`
-      : shown.map((l) => `<div><span class="t">${esc(l.t.slice(11, 19))}</span>${esc(l.text)}</div>`).join("")}</div>`);
-    cmpFill(el.querySelector(".cmp-logs"));
-    el.querySelector(".cmp-logsvcs .ltab[aria-pressed=true]")?.scrollIntoView({ inline: "nearest", block: "nearest" });
     const lines = cmp.logs.lines || [], svcs = [...new Set(lines.map((l) => l.svc))];
     const shown = cmp.logNewest ? [...lines].reverse() : lines;
     const logHtml = `<div class="logbar"><span class="spacer" style="flex:1"></span>${logSortBtn(cmp.logNewest, "data-cmplogsort")}${btn(tr("Refresh"), "data-cmplogs")}</div><div class="cmp-logs">${cmp.logs.loading ? `<p>${cmpSpin()}</p>` : cmp.logs.error ? `<p class="warn">${esc(cmp.logs.error)}</p>` : !shown.length ? `<p class="muted">${tr("No logs yet.")}</p>`
@@ -7417,7 +7563,6 @@ function cmpTab(p) {
     cmpFill(now);
     if (sortFlipped && now) { now.scrollTop = 0; now.scrollLeft = lLeft; }
     else if (prev && now) { now.scrollTop = lTop; now.scrollLeft = lLeft; }
-
   } else cmpFileTab(p, el);
 }
 
@@ -10944,415 +11089,6 @@ function projClick(t) {
 function evStop(el) { try { el.closest?.("button")?.blur(); } catch (_) {} }
 
 
-function show(view) {
-  closeDetail();
-  // Coming back to Images, every Run button is play again.
-  if (view !== ui.view) ui.launched.clear();
-  needClose();
-  ui.view = view; ui.filter = ""; $("gq").value = "";
-  if (view === "builds") send("builds");
-  if (view === "share") { send("shares"); send("shareusage"); shPoll(); }
-  if (view === "notes") { ui.notes.confirmDel = false; send("notes"); }
-  if (view === "compose") { cmp.open = null; cmp.asked = 0; cmpAsk(); }
-  if (view === "projects") { proj.open = null; proj.asked = 0; projAsk(); }
-  if (view === "images") send("imgnotes");
-  if (view === "settings") { if (!fontLists.families.length) send("fonts"); send("about"); send("logins"); send("resources"); send("proxy"); send("daemon"); if (!ui.imp.sources) send("importsources"); if (prefs.tab === "diagnostics") diagOpen(); }
-  render();
-  // From the top, as a container's or pod's page opens: leaving a page scrolled
-  // down (a long Terminal or Logs tab) otherwise opened the next view below its rows.
-  $("content").scrollTop = 0;
-}
-
-const empty = {
-  containers: { title: "No containers yet", body: "Containers you start with <code>docker run</code> or Compose show up here, with the <code>kiri</code> context.", art: "cube" },
-  images: { title: "No images yet", body: "Images you pull or build show up here: <code>docker pull alpine</code>, or search above.", art: "package" },
-  volumes: { title: "No volumes yet", body: "Named volumes from <code>docker volume create</code> or <code>-v name:/path</code> show up here.", art: "database" },
-  networks: { title: "No networks yet", body: "Networks you create with <code>docker network create</code> show up here.", art: "network" },
-  builds: { title: "No builds yet", body: "Builds you run with <code>docker build</code> show up here, with each step's time, cache and output.", art: "hammer" },
-  stopped: { title: "Kiri is not running", body: "Start it to run containers. It starts in a fraction of a second and sleeps when idle.", art: "cube" },
-};
-
-function renderEmpty(view) {
-  const e = empty[view];
-  // Nothing here downloads anything: exploring an empty Kiri shouldn't pull an image.
-  const action = view === "stopped" ? `<button class="btn primary" id="empty-start">${tr("Start Kiri")}</button>` : "";
-  $("content").innerHTML = `<div class="empty"><div><svg class="i art" viewBox="0 0 256 256"><path d="${PH[e.art]}"/></svg>
-    <h3>${tr(e.title)}</h3><p>${tr(e.body)}</p>${action}</div></div>`;
-  $("empty-start")?.addEventListener("click", () => send("start"));
-}
-
-/* A column given a sort key ([label, class, key]) sorts on click, and again
-   the other way; `view` names whose sort it is. */
-// A column given a sort key ([label, class, key]) sorts on click, and again
-// the other way; `view` names whose sort it is. A project's Services table, in its own box, takes
-// just the headings (heads) and fits them after.
-function heads(head, view) {
-  const sort = ui.sort[view];
-  // A column can say how it sizes ({ fixed: ch } for one whose longest value is known, { share } for
-  // its part of the rest). A column that isn't fixed has a resize edge when one after it isn't either:
-  // it moves the line to that column.
-  const flex = (i) => !head[i]?.[3]?.fixed;
-  const grip = (i) => (flex(i) && head.some((_, k) => k > i && flex(k)) ? `<span class="col-resize" data-col="${i}" title="${tr("Drag to resize, double-click to reset")}"></span>` : "");
-  const size = (o) => (o?.fixed ? ` data-fixed="${esc(o.fixed)}" data-extra="${o.extra || 0}"` : o?.share ? ` data-share="${o.share}"` : "");
-  const th = ([h, c, key, o], i) => {
-    if (!key) return `<th class="${c || ""}"${size(o)}>${h}${grip(i)}</th>`;
-    const on = sort?.key === key;
-    return `<th class="sortable ${c || ""}" data-sort="${key}" data-sortview="${view}"${size(o)} aria-sort="${on ? (sort.desc ? "descending" : "ascending") : "none"}">${h}<span class="arrow">${on ? (sort.desc ? "↓" : "↑") : ""}</span>${grip(i)}</th>`;
-  };
-  return head.map(th).join("");
-}
-function table(head, rows, view, last, after = "") {
-  last ??= `<th class="r actions">${tr("Actions")}</th>`;
-  const sort = ui.sort[view];
-  // A column can say how it sizes ({ fixed: ch } for one whose longest value is known, { share } for
-  // its part of the rest). A column that isn't fixed has a resize edge when one after it isn't either:
-  // dragging grows/shrinks that column only; columns after the line keep their width and translate
-  // (table scrollWidth changes). `pref` is the pin-table floor before the pane scrolls.
-  const flex = (i) => !head[i]?.[3]?.fixed;
-  const grip = (i) => (flex(i) && head.some((_, k) => k > i && flex(k)) ? `<span class="col-resize" data-col="${i}" title="${tr("Drag to resize, double-click to reset")}"></span>` : "");
-  const size = (o) => {
-    if (o?.fixed) return ` data-fixed="${esc(o.fixed)}" data-extra="${o.extra || 0}"`;
-    let s = "";
-    if (o?.share) s += ` data-share="${o.share}"`;
-    if (o?.min) s += ` data-min="${o.min}"`;
-    if (o?.pref) s += ` data-pref="${o.pref}"`;
-    return s;
-  };
-  const th = ([h, c, key, o], i) => {
-    const label = tr(h);
-    if (!key) return `<th class="${c || ""}"${size(o)}>${label}${grip(i)}</th>`;
-    const on = sort?.key === key;
-    return `<th class="sortable ${c || ""}" data-sort="${key}" data-sortview="${view}"${size(o)} aria-sort="${on ? (sort.desc ? "descending" : "ascending") : "none"}">${label}<span class="arrow">${on ? (sort.desc ? "↓" : "↑") : ""}</span>${grip(i)}</th>`;
-  };
-  // In place: a refresh or a button's change doesn't redraw the rows that stay.
-  // A list whose rows can be picked starts with their boxes' column, and takes
-  // focus for its keys (⌘A, arrows, Space, Delete). .pin draws the full grid and
-  // sticks checkbox/Name left + Actions right (Images first; every list view now).
-  // morph clears inline table/th widths; the next layout would clamp scrollLeft to 0
-  // before fitColumns restores width — keep the pane's scroll across that dip.
-  const sc = $("content"), sx = sc.scrollLeft, sy = sc.scrollTop;
-  morph(sc, `<table class="pin" data-view="${view}"${LISTS[view]?.bulk ? ' tabindex="0"' : ""}><thead><tr>${LISTS[view]?.bulk ? pickHead(view) : ""}${head.map(th).join("")}${last}</tr></thead><tbody>${rows.join("")}</tbody></table>${after}`);
-  spanRows();
-  fitColumns();
-  sc.scrollLeft = sx;
-  sc.scrollTop = sy;
-}
-
-/* Resized columns. New drags store absolute pixel widths ({ unit: "px" }); legacy entries are
-   shares of the room beside Actions and still scale with the window. Hidden columns keep a 0
-   slot. Saved with the other settings in ~/.kiri/ui.json. */
-const widths = () => (prefs.columnWidths ||= {});
-function saveWidths() { send("setpref", { name: "columnWidths", value: widths() }); }
-// The boxes' column keeps its own width and isn't one of these.
-const headCells = (tbl) => { const cells = [...tbl.tHead.rows[0].cells].filter((th) => !th.classList.contains("ck")); return [cells, cells.pop()]; };
-const visible = (el) => getComputedStyle(el).display !== "none";
-const COL_MIN = 110;
-/* Per-column floor from data-min (Name/Repository wider than Size/Driver, etc.).
-   Drag and fitColumns share this so the grip hard-stops at that column's min —
-   no “keep dragging then snap back on pointerup”. COL_MIN is only the fallback
-   when a heading forgot to declare min. */
-const colMin = (th) => { const d = +(th?.dataset?.min || 0); return d > 0 ? d : COL_MIN; };
-function fitColumns() {
-  const sc = $("content");
-  const tbl = sc?.querySelector("table[data-view]");
-  if (!tbl) return;
-  // Measuring after morph (which drops style.width) can briefly shrink scrollWidth
-  // and clamp scrollLeft; put it back when we're done.
-  const sx = sc.scrollLeft, sy = sc.scrollTop;
-  const restore = () => { sc.scrollLeft = sx; sc.scrollTop = sy; };
-  const [cells, last] = headCells(tbl);
-  const fixed = (th) => !!th.dataset.fixed;
-  let w = widths()[tbl.dataset.view];
-  if (w && cells.length !== w.cols.length) w = null;
-  // Pin tables absorb .content's side padding into sticky ck/Actions, so the
-  // scrollport has no side gutters for middle cells to leak through.
-  const pinPadL = tbl.classList.contains("pin") ? (parseFloat(getComputedStyle(tbl).getPropertyValue("--pin-pad-l")) || 16) : 0;
-  const pinPadR = tbl.classList.contains("pin") ? (parseFloat(getComputedStyle(tbl).getPropertyValue("--pin-pad-r")) || 16) : 0;
-  // Always size the checkbox pin — share-less lists (Networks, Pods, Services)
-  // return below and would otherwise keep a too-narrow --pin-ck that clips .ckbox.
-  if (tbl.classList.contains("pin") && tbl.tHead.rows[0].querySelector("th.ck")) {
-    const ckNeed = Math.ceil(pinPadL + 24 + 10 + 1); /* padL + .ckbox + padR + border */
-    tbl.style.setProperty("--pin-ck", `${Math.max(ckNeed, 34 + pinPadL)}px`);
-  }
-  // Laid out when columns declare a share or a fixed width, or after the
-  // person has resized once (saved widths). Share-only tables (Images,
-  // Containers) must not wait for a drag — otherwise a long tag pushes Actions off.
-  if (!w && !cells.some((th) => fixed(th) || th.dataset.share)) { restore(); return; }
-  tbl.classList.add("sized");
-  const box = getComputedStyle(tbl.parentElement);
-  // Actions take what their buttons need, not a saved width: a saved one can be stale or inflated.
-  const lastW = actionsWidth(tbl) || w?.last || 0;
-  const ck = tbl.tHead.rows[0].querySelector("th.ck")?.offsetWidth || 0;
-  // A fixed column: its longest value or its heading, whichever is wider, with the cell's padding.
-  // Each column's own padding: the first one beside the boxes has less on its left than the rest.
-  const pad = (th) => { const cs = getComputedStyle(th); return parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight); };
-  // The heading's room includes its sort arrow (th .arrow: 10px wide, 3px margin) even when not sorted.
-  const fixedPx = (th) => Math.ceil(Math.max(textWidth(tbl, th.dataset.fixed) + (+th.dataset.extra || 0), textWidth(tbl, th.firstChild?.textContent || "", th) + 14) + pad(th));
-  const taken = cells.reduce((a, th) => a + (visible(th) && fixed(th) ? fixedPx(th) : 0), 0);
-  const parentInner = tbl.parentElement.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight);
-  const room = parentInner - lastW - ck - taken - (tbl.classList.contains("pin") ? pinPadR : 0);
-  const share = (th, i) => (fixed(th) || !visible(th) ? 0 : w ? w.cols[i] : +th.dataset.share || 1);
-  const total = cells.reduce((a, th, i) => a + share(th, i), 0) || 1;
-  // Pin tables: keep preferred middle widths; if they exceed the pane, widen the
-  // table and let .content scroll — sticky ck/Name/Actions stay on screen.
-  if (tbl.classList.contains("pin")) {
-    const ckW = Math.max(ck, Math.ceil(pinPadL + 24 + 10 + 1), 34 + pinPadL);
-    tbl.style.setProperty("--pin-ck", `${ckW}px`);
-    const prefs = cells.map((th) => {
-      if (fixed(th) || !visible(th)) return 0;
-      const m = colMin(th);
-      const pref = +(th.dataset.pref || 0) || m;
-      return Math.max(m, pref);
-    });
-    const prefSum = prefs.reduce((a, b) => a + b, 0) || 1;
-    let widthsPx;
-    // Pixel-dragged widths must not be force-stretched to the pane: with
-    // table-layout:fixed, surplus width is redistributed and columns left of
-    // the grip jitter (Containers, where the row often fits the window).
-    let exactPx = false;
-    if (w) {
-      // Saved widths: prefer absolute pixels (new drag model). Legacy entries are
-      // unitless shares summing to ~1 — keep distributing those over the pane.
-      const colsArePx = w.unit === "px" || w.cols.some((c) => c > 1.5);
-      if (colsArePx) {
-        exactPx = true;
-        widthsPx = cells.map((th, i) => {
-          if (fixed(th) || !visible(th)) return 0;
-          const m = colMin(th);
-          return Math.max(m, Math.floor(w.cols[i] || m));
-        });
-      } else {
-        const layout = Math.max(room, prefSum);
-        widthsPx = cells.map((th, i) => {
-          if (fixed(th) || !visible(th)) return 0;
-          const m = colMin(th);
-          return Math.max(m, Math.floor(share(th, i) / total * layout));
-        });
-      }
-    } else if (prefSum <= room) {
-      const extra = room - prefSum;
-      widthsPx = prefs.map((p, i) => p + Math.floor(extra * share(cells[i], i) / total));
-    } else {
-      widthsPx = prefs;
-    }
-    cells.forEach((th, i) => {
-      if (fixed(th)) { th.style.width = `${fixedPx(th)}px`; return; }
-      th.style.width = `${widthsPx[i] || 0}px`;
-    });
-    last.style.width = `${lastW + pinPadR}px`;
-    const mid = cells.reduce((a, th, i) => a + (fixed(th) && visible(th) ? fixedPx(th) : (widthsPx[i] || 0)), 0);
-    const contentW = ckW + lastW + pinPadR + mid;
-    tbl.style.width = `${exactPx ? contentW : Math.max(parentInner, contentW)}px`;
-    restore();
-    return;
-  }
-  // No column narrower than its min (default COL_MIN): the room it needs comes off the wider ones.
-  const mins = cells.map((th) => (fixed(th) ? 0 : colMin(th)));
-  const px = cells.map((th, i) => share(th, i) / total * room);
-  const short = px.reduce((a, v, i) => a + (v && v < mins[i] ? mins[i] - v : 0), 0);
-  const spare = px.reduce((a, v, i) => a + (v > mins[i] ? v - mins[i] : 0), 0) || 1;
-  cells.forEach((th, i) => {
-    if (fixed(th)) { th.style.width = `${fixedPx(th)}px`; return; }
-    const v = px[i], m = mins[i], fit = !v ? 0 : v < m ? m : v - (v - m) / spare * short;
-    th.style.width = `${Math.floor(fit)}px`;
-  });
-  last.style.width = `${lastW}px`;
-  tbl.style.width = "";
-  restore();
-}
-// How wide a text is in a row's cell (or in a heading, with its capitals and spacing).
-function textWidth(tbl, text, inside) {
-  const m = document.createElement("span");
-  m.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap";
-  m.textContent = text;
-  (inside || tbl.tBodies[0]?.rows[0]?.cells[1] || tbl).appendChild(m);
-  const w = m.offsetWidth;
-  m.remove();
-  return w;
-}
-/* The widest row of buttons in the last column, with the cell's padding: what it needs to show them all.
-   It adds up the buttons themselves: the row fills its cell, so its own width is the column's, not the need. */
-function actionsWidth(tbl) {
-  let need = 0;
-  for (const row of tbl.tBodies[0]?.rows || []) {
-    const td = row.cells[row.cells.length - 1], inner = td?.classList.contains("actions") && td.firstElementChild;
-    if (!inner) continue;
-    const pad = getComputedStyle(td), rs = getComputedStyle(inner), kids = [...inner.children];
-    const buttons = kids.reduce((a, b) => a + b.offsetWidth, 0) + (parseFloat(rs.columnGap) || 0) * Math.max(0, kids.length - 1);
-    // The row's own padding too: the fade on its left (td.actions .acts-row) is part of what it takes.
-    const fade = (parseFloat(rs.paddingLeft) || 0) + (parseFloat(rs.paddingRight) || 0);
-    need = Math.max(need, Math.ceil(buttons + fade + parseFloat(pad.paddingLeft) + parseFloat(pad.paddingRight)));
-  }
-  return need;
-}
-/* A row with a wide cell (a Compose project's, a namespace's, a pull's) stretches it over the
-   columns showing, so its last cell stays under Actions when narrow widths hide some. */
-function spanRows() {
-  const tbl = $("content").querySelector("table[data-view]");
-  if (!tbl) return;
-  const n = [...tbl.tHead.rows[0].cells].filter(visible).length;
-  for (const td of tbl.querySelectorAll("td[data-fill]")) {
-    const rest = [...td.parentElement.cells].reduce((a, c) => a + (c === td || !visible(c) ? 0 : c.colSpan), 0);
-    td.colSpan = Math.max(1, n - rest);
-  }
-}
-window.addEventListener("resize", () => { spanRows(); fitColumns(); });
-/* Focusing a wide table.pin (tabindex=0) or a sticky-left control scrolls the
-   pane to show that node's layout start — scrollLeft 0. Remember the pan on
-   pointerdown/up (up catches the end of a scrollbar drag) and put it back
-   after focusin (and after the focus scroll). */
-{
-  let pan = { x: 0, y: 0 };
-  const notePan = () => { const sc = $("content"); pan = { x: sc.scrollLeft, y: sc.scrollTop }; };
-  $("content").addEventListener("pointerdown", notePan, true);
-  $("content").addEventListener("pointerup", notePan, true);
-  $("content").addEventListener("focusin", (ev) => {
-    if (!ev.target.closest?.("table.pin")) return;
-    const sc = $("content"), { x, y } = pan;
-    const put = () => { sc.scrollLeft = x; sc.scrollTop = y; };
-    put();
-    requestAnimationFrame(put);
-  });
-}
-$("content").addEventListener("pointerdown", (ev) => {
-  const grip = ev.target.closest(".col-resize");
-  if (!grip || ev.button !== 0) return;
-  // Keep focus/scroll where they are: preventing default stops the table[tabindex]
-  // from taking focus and scrolling .content back to scrollLeft 0 (Images when
-  // the person has panned right to reach a middle column's grip).
-  ev.preventDefault();
-  const tbl = grip.closest("table"), view = tbl.dataset.view, [cells, last] = headCells(tbl);
-  const i = +grip.dataset.col;
-  // Resize the column left of the grip only; later columns keep their widths and
-  // translate as the table's scrollWidth grows/shrinks (spreadsheet-style).
-  if (!cells[i] || cells[i].dataset.fixed || !visible(cells[i])) return;
-  if (!cells.some((th, k) => k > i && visible(th) && !th.dataset.fixed)) return;
-  const scroller = $("content");
-  let scrollX = scroller.scrollLeft, scrollY = scroller.scrollTop;
-  const restoreScroll = () => { scroller.scrollLeft = scrollX; scroller.scrollTop = scrollY; };
-  tbl.classList.add("sized");
-  // Snapshot every middle column so only index i changes while the rest stay put.
-  const px = cells.map((th) => th.offsetWidth);
-  const lastW = actionsWidth(tbl) || last.offsetWidth, zoom = prefs.scale || 1;
-  const pin = tbl.classList.contains("pin");
-  const cs = getComputedStyle(tbl);
-  const pinPadR = pin ? (parseFloat(cs.getPropertyValue("--pin-pad-r")) || 16) : 0;
-  const ckW = pin ? (parseFloat(cs.getPropertyValue("--pin-ck")) || (tbl.tHead.rows[0].querySelector("th.ck")?.offsetWidth || 0)) : 0;
-  // Same floor as fitColumns — stop at the min during the drag (no post-up snap).
-  const minW = colMin(cells[i]);
-  const x0 = ev.clientX, a0 = px[i];
-  const setTableWidth = () => {
-    const mid = px.reduce((s, v, k) => s + (visible(cells[k]) ? v : 0), 0);
-    // Exact content width only — never Math.max(pane): surplus under
-    // table-layout:fixed lands on earlier columns and makes them twitch when
-    // the dragged column crosses the “fits the pane” boundary (Containers).
-    if (pin) tbl.style.width = `${ckW + lastW + pinPadR + mid}px`;
-  };
-  // Ensure every middle column has an explicit width so changing one does not
-  // reflow the others under table-layout:fixed.
-  cells.forEach((th, k) => { if (visible(th) && !th.dataset.fixed) th.style.width = `${Math.floor(px[k])}px`; });
-  setTableWidth();
-  document.documentElement.classList.add("resizing");
-  const move = (e) => {
-    const d = (e.clientX - x0) / zoom;
-    // Hard stop: further pointer motion past minW does not shrink the column.
-    px[i] = Math.max(minW, a0 + d);
-    // Re-assert every middle width each move so a transient surplus cannot
-    // bleed into columns left of the grip under table-layout:fixed.
-    cells.forEach((th, k) => { if (visible(th) && !th.dataset.fixed) th.style.width = `${Math.floor(px[k])}px`; });
-    setTableWidth();
-    // Absolute pixels so fitColumns won't reinterpret as shares of a fixed room.
-    widths()[view] = { cols: px.map((v, k) => (visible(cells[k]) ? Math.floor(v) : 0)), last: lastW, unit: "px" };
-    restoreScroll();
-  };
-  const up = () => {
-    document.removeEventListener("pointermove", move);
-    document.removeEventListener("pointerup", up);
-    document.documentElement.classList.remove("resizing");
-    ui.resizedAt = Date.now();
-    fitColumns();
-    restoreScroll();
-    requestAnimationFrame(restoreScroll);
-    saveWidths();
-  };
-  document.addEventListener("pointermove", move);
-  document.addEventListener("pointerup", up);
-  restoreScroll();
-  requestAnimationFrame(restoreScroll);
-});
-$("content").addEventListener("dblclick", (ev) => {
-  const grip = ev.target.closest(".col-resize");
-  if (!grip) return;
-  delete widths()[grip.closest("table").dataset.view];
-  saveWidths();
-  render();
-});
-function sortBy(items, view, keys) {
-  const s = ui.sort[view], get = keys[s?.key];
-  if (!get) return items;
-  return [...items].sort((a, b) => {
-    const x = get(a), y = get(b);
-    const c = typeof x === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });
-    return s.desc ? -c : c;
-  });
-}
-const match = (...fields) => !ui.filter || fields.some((f) => String(f || "").toLowerCase().includes(ui.filter.toLowerCase()));
-// The tab is said too, when it narrows the list as well.
-function noMatch() {
-  const tab = LISTS[ui.view]?.tabs?.find(([k]) => k === tabOf(ui.view))?.[1];
-  const msg = !ui.filter ? tr("Nothing here.")
-    : tab ? tr("Nothing matches “{q}” in {tab}.", { q: esc(ui.filter), tab: tr(tab) })
-    : tr("Nothing matches “{q}”.", { q: esc(ui.filter) });
-  $("content").innerHTML = `<div class="empty"><p>${msg}</p></div>`;
-}
-
-/* Published ports, each a link. The table shows the first and "+N more" for the
-   rest, so one busy container does not stretch every row; the details pane
-   lists them all. */
-function ports(c, first) {
-  const seen = new Set();
-  const all = (c.Ports || []).filter((p) => p.PublicPort && !seen.has(p.PublicPort) && seen.add(p.PublicPort));
-  const link = (p) => `<a class="port" data-open="http://localhost:${p.PublicPort}">${p.PublicPort}→${p.PrivatePort}</a>`;
-  if (!first || all.length <= first) return all.map(link).join(" ");
-  const rest = all.slice(first);
-  return `${all.slice(0, first).map(link).join(" ")} <button class="port-more" data-detail="${esc(c.Id)}" title="${esc(rest.map((p) => `${p.PublicPort}→${p.PrivatePort}`).join("\n"))}">${tr("+{n} more", { n: rest.length })}</button>`;
-}
-
-const CONTAINER_SORT = {
-  name: (c) => c.Names[0].replace(/^\//, ""), image: (c) => c.Image, state: (c) => c.State,
-  ports: (c) => Math.min(...(c.Ports || []).map((p) => p.PublicPort || Infinity), Infinity),
-  size: (c) => (ui.images.find((i) => i.Id === c.ImageID) || ui.images.find((i) => (i.RepoTags || []).includes(c.Image)))?.Size || 0,
-  created: (c) => c.Created || 0,
-};
-const listLayout = (v) => ((prefs.listLayout || {})[v] === "grid" ? "grid" : "list");
-function viewModeToggle(v) {
-  if (v !== "containers" && v !== "images" && v !== "compose") return "";
-  const mode = listLayout(v);
-  const btn = (id, icon, label) => `<button type="button" data-vmode="${id}" aria-pressed="${mode === id}" title="${tr(label)}" aria-label="${tr(label)}">${svgOf(icon)}</button>`;
-  return `<div class="vmode" role="group" aria-label="${tr("Layout")}">${btn("list", "list", "List")}${btn("grid", "squares", "Grid")}</div>`;
-}
-function setListLayout(v, mode) {
-  if (listLayout(v) === mode) return;
-  setPref("listLayout", { ...(prefs.listLayout || {}), [v]: mode });
-}
-const CTR_COLS = () => [[tr("Name"), "", "name", { share: 3 }], [tr("State"), "col-state", "state", { share: 1.2 }], [tr("Ports"), "", "ports", { share: 1.2 }],
-  ...(shareOn() ? [[tr("Share"), "col-share", undefined, { share: 1 }]] : []), [tr("Size"), "r", "size", { share: 1 }], [tr("Created"), "col-created", "created", { share: 1 }]];
-function renderContainers() {
-  // Compose projects live in the Compose section. List and grid both leave them out.
-  const items = sortBy(listed("containers").filter((c) => !c.Labels?.["com.docker.compose.project"]), "containers", CONTAINER_SORT);
-  const inCmp = kept("compose").length;
-  const link = (s) => s.replace("<a>", '<button type="button" class="lnk" data-ctrcompose>').replace("</a>", "</button>");
-  if (!kept("containers").length && inCmp) return setHTML($("content"), `<div class="empty ctr-allcmp"><div><svg class="i art" viewBox="0 0 256 256"><path d="${PH.cube}"/></svg>
-    <h3>${link(trn(inCmp, "Your only container is in a <a>Compose project</a>", "All {n} containers are in <a>Compose projects</a>"))}</h3></div></div>`);
-  if (!kept("containers").length) return renderEmpty("containers");
-  if (!items.length) return noMatch();
-  const more = inCmp ? `<p class="ctr-more">${link(trn(inCmp, "{n} more in a <a>Compose project</a>", "{n} more in <a>Compose projects</a>"))}</p>` : "";
-  if (listLayout("containers") === "grid") {
-    morph($("content"), `<div class="ggrid-wrap" data-view="containers" tabindex="0">${gridSelectBar("containers")}<div class="ggrid">${items.map((c) => containerCard(c)).join("")}</div></div>${more}`);
-    return;
-  }
-  table(CTR_COLS(), items.map((c) => containerRow(c)), "containers", undefined, more);
-}
 
 function groupPick(members) {
   const L = LISTS.containers, can = members.filter((m) => !L.can || L.can(m));
@@ -11440,34 +11176,6 @@ function containerRow(c, member = false, o = {}) {
 /* The ⋯ menu: the actions that don't need a button of their own. */
 function closeMenu() {
   document.querySelector(".menu")?.remove();
-  $("pref-lang")?.setAttribute("aria-expanded", "false");
-}
-/* Language list under the Custom control — always opens below the button
-   (native <select> on macOS centres the current item and floats up). */
-function openLangMenu(button) {
-  closeMenu();
-  if (!button || button.disabled) return;
-  const cur = LANGS.some(([c]) => c === prefs.lang) ? prefs.lang : lang();
-  const menu = document.createElement("div");
-  menu.className = "menu langmenu";
-  menu.setAttribute("role", "listbox");
-  menu.innerHTML = LANGS.map(([code, label]) => {
-    const on = code === cur;
-    return `<button type="button" role="option" data-lang-pick="${code}" aria-selected="${on}"><span class="nm">${tr(label)}</span>${on ? `<svg class="ck" viewBox="0 0 256 256" aria-hidden="true"><path d="${PH.check}"/></svg>` : ""}</button>`;
-  }).join("");
-  document.body.append(menu);
-  const r = button.getBoundingClientRect();
-  const k = menu.getBoundingClientRect().width / menu.offsetWidth || 1;
-  // Match the trigger width so the list doesn't float wider than the control.
-  const bw = r.width / k;
-  menu.style.width = `${bw}px`;
-  menu.style.minWidth = `${bw}px`;
-  menu.style.maxWidth = `${bw}px`;
-  let left = r.left;
-  if (left + r.width > innerWidth - 8) left = Math.max(8, innerWidth - 8 - r.width);
-  menu.style.left = `${left / k}px`;
-  menu.style.top = `${(r.bottom + 4) / k}px`;
-  button.setAttribute("aria-expanded", "true");
 }
 function openMenu(button, id, project) {
   closeMenu();
@@ -11873,6 +11581,19 @@ function askText(title, placeholder, go, initial = "", opts = {}) {
 }
 
 /* A container action; removing asks first. */
+function ctrActing(action, id) {
+  const c = ui.containers.find((x) => x.Id === id);
+  clearTimeout(ui.acting.get(id)?.t);
+  ui.acting.set(id, { action, was: c ? c.State + c.Status : "", t: setTimeout(() => { if (ui.acting.delete(id)) render(); }, 20000) });
+  render();
+}
+function ctrActed() {
+  for (const [id, a] of ui.acting) {
+    const c = ui.containers.find((x) => x.Id === id);
+    if (!c || (a.action === "stop" ? c.State !== "running" && c.State !== "paused" : c.State + c.Status !== a.was)) { clearTimeout(a.t); ui.acting.delete(id); }
+  }
+}
+
 function containerAction(action, id) {
   if (action === "start") {
     // A start that never comes up stops rolling after a while; an error says why.
@@ -11944,6 +11665,58 @@ function imageCard(i, lit) {
 function imgNoteBtn(name) {
   const has = ui.imgNotes.has(name);
   return ibtn("note", "Remark", `data-imgnote="${esc(name)}"`, has ? "has-note" : "");
+}
+function mdEdSync(ta) {
+  const ed = ta?.closest?.(".md-ed");
+  if (!ed) return;
+  const gut = ed.querySelector(".md-ed-gutter");
+  const n = Math.max(1, String(ta.value || "").split("\n").length);
+  ed.style.setProperty("--md-ed-digits", String(n).length);
+  if (gut) {
+    gut.textContent = Array.from({ length: n }, (_, i) => i + 1).join("\n");
+    gut.scrollTop = ta.scrollTop;
+  }
+}
+function imgNoteApply(name, body, fromSave) {
+  if (ui.imgNotes) {
+    if (String(body || "").trim()) ui.imgNotes.add(name); else ui.imgNotes.delete(name);
+  }
+  const dlg = ui.imgNoteDlg;
+  if (dlg && dlg.name === name) {
+    dlg.body = body || "";
+    dlg.loaded = true;
+    dlg.saving = false;
+    if (fromSave || dlg.pendingSave) {
+      dlg.pendingSave = false;
+      dlg.dirty = false;
+      ui.imgNoteDlg = null;
+      dlg.scrim?.remove();
+    }
+  }
+  if (ui.imgd?.name === name) {
+    ui.imgd.noteBody = body || "";
+    ui.imgd.noteDirty = false;
+    ui.imgd.noteSaving = false;
+  }
+  if (ui.view === "images") render();
+}
+function openImgNote(name) {
+  // Full remark dialog (mdEdHtml / bind) was dropped in the merge; keep the
+  // click path safe until that stack is restored. The engine still stores notes.
+  toast("info", tr("Image remarks are temporarily unavailable in this build"));
+  void name;
+}
+function openContainerLog() {
+  const d = ui.detail;
+  if (!d) return;
+  const path = d.info?.LogPath || "";
+  if (path) return send("hostreveal", { path });
+  if (!d.info) {
+    d.openLogPending = true;
+    send("inspect", { id: d.id });
+    return;
+  }
+  toast("error", tr("No log file on disk"));
 }
 function imgExportBtn(name) {
   return ibtn("cloudarrow", "Export", `data-imgexport="${esc(name)}"`);
@@ -12110,10 +11883,8 @@ function renderVolumes() {
     <td class="muted">${esc(v.Driver)}</td>
     ${usedByCell(volumeUsers(v), lit, "", true)}
     ${volumeSizeCell(v)}
-
     <td class="muted">${v.CreatedAt ? ago(Date.parse(v.CreatedAt) / 1000) : ""}</td>
-    <td class="actions"><div class="acts-row">${ibtn("trash", "Remove", `data-rmvol="${esc(v.Name)}"`, "danger")}</div></td></tr>`;
-  }), "volumes");
+    <td class="actions"><div class="acts-row">${ibtn("trash", tr("Remove"), "data-rmvol=\"" + esc(v.Name) + "\"", "danger")}</div></td></tr>`), "volumes");
 }
 
 /* USB: the computer's USB devices, and which are in Kiri. On a Mac a device is
@@ -13236,6 +13007,7 @@ function render() {
   schedulePlaceFloats();
 
   if (ui.view !== "compose") cmpHWait(false);
+  if (langPopState.close) queueMicrotask(() => { if (langPopState.close && !$("pref-lang-btn")) langPopState.close(false); });
   if ($("content").dataset.hold && ($("content").dataset.hold !== ui.view || ui.detail)) dropHold();
   themeBtn();
   renderStatus();
@@ -13269,7 +13041,9 @@ function render() {
   paintSearchPlaceholder();
   // A connection's pane belongs to the Share view; any other view takes the page back.
   if (v !== "share") { $("sh-pane")?.remove(); $("content").hidden = false; }
-  if (v === "settings") { renderSettings(); mirrorsFieldRestore(mirrorsSnap); return; }
+  // renderSettings snaps/restores the daemon.json editor itself; a leftover
+  // mirrorsSnap here was never defined in this scope and broke every Settings open.
+  if (v === "settings") { renderSettings(); return; }
   if (v === "share") return renderShare();
   if (v === "notes") return renderNotes();
   if (v === "projects") return renderProjects();
@@ -13371,8 +13145,15 @@ function paintEngine() {
   b.classList.toggle("primary", shown !== "running" && shown !== "restarting");
   b.disabled = shown === "booting" || shown === "stopping" || shown === "restarting";
   headTitles();
-
 }
+/* The name or state says itself on hover only when it is cut. */
+function headTitles() {
+  for (const el of [$("vm-name"), $("vm-state")]) {
+    const t = el.scrollWidth > el.clientWidth + 1 ? el.textContent : "";
+    if (t) { if (el.title !== t) el.title = t; } else el.removeAttribute("title");
+  }
+}
+addEventListener("resize", () => headTitles());
 
 /* Kiri Lite's first launch: the Docker tools download, as a small bar. */
 function toolsBar(e) {
@@ -15095,6 +14876,33 @@ window.kiri = {
         if (ui.view === "settings") render();
         break;
       }
+      case "registryconfig": {
+        // A list with edits not yet saved keeps them: saving the other list,
+        // a save the daemon refused, a read that crossed a save, or a daemon
+        // that went away must not throw them away. A list takes the file's
+        // version when it has no edits (against the last file read), or when
+        // it is the one this save saved (`saved`, only on a save's answer),
+        // even if the file reads the same as before (the save wrote what
+        // was typed in the file's own spelling). What is typed in a field
+        // and not added yet goes only with its own list's save.
+        const answer = "saved" in e, saving = answer ? ui.regSaving : null;
+        if (answer) ui.regSaving = null;
+        if (!e.error) {
+          const base = ui.regBase;
+          const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
+          for (const k of Object.keys(REG_KEY)) {
+            const fresh = e[REG_KEY[k]] || [];
+            const clean = !base || same(ui.regDraft[k], base[REG_KEY[k]]);
+            const savedNow = saving === k && e.saved === true;
+            if (clean || savedNow) ui.regDraft[k] = [...fresh];
+            if (savedNow) ui.regAdd[k] = "";
+          }
+          ui.regBase = e;
+        }
+        ui.regcfg = e;
+        if (ui.view === "settings") render();
+        break;
+      }
       case "resources": ui.res = e; if (e.watch_bind_mounts != null && prefs.watchBindMounts == null) prefs.watchBindMounts = !!e.watch_bind_mounts; ui.resDraft = { cpus: e.cpus, memory_mib: e.memory_mib, ...(e.disk_gb != null ? { disk_gb: e.disk_gb } : {}), ...(e.swap_mib != null ? { swap_mib: e.swap_mib } : {}) }; if (ui.view === "settings") render(); break;
       case "storage": {
         const wasUnavail = ui.storage?.state === "unavailable";
@@ -15255,17 +15063,13 @@ $("content").addEventListener("click", (ev) => {
   }
   else if ((el = t("[data-more]"))) openMenu(el, el.dataset.more);
   else if ((el = t("[data-gmore]"))) openMenu(el, null, el.dataset.gmore);
-  else if ((el = t("[data-smore]"))) showMenu(el, [["Open project", `data-gopen="${esc(el.dataset.smore)}"`], ["Show in compose file", `data-mfile="${esc(el.dataset.smore)}" data-svc="${esc(el.dataset.svc)}"`]]);
   else if ((el = t("[data-smore]"))) { closeMenu(); showMenu(el, [[tr("Open project"), `data-gopen="${esc(el.dataset.smore)}"`], [tr("Show in compose file"), `data-mfile="${esc(el.dataset.smore)}" data-svc="${esc(el.dataset.svc)}"`]]); }
-  else if ((el = t("[data-gopen]"))) cmpOpen(el.dataset.gopen);
-
   else if ((el = t("[data-g]"))) projectAsk(el.dataset.project, el.dataset.g);
   else if ((el = t("[data-gopen]"))) cmpOpen(el.dataset.gopen);
   else if (t("[data-ctrcompose]")) show("compose");
   else if (composeClick(t)) {}
   else if (projClick(t)) {}
   else if ((el = t("[data-group]"))) toggleGroup(el);
-  else if ((el = t("[data-stab]"))) { prefs.tab = el.dataset.stab; if (prefs.tab === "about") send("about"); if (prefs.tab === "builds") send("buildwith"); if (prefs.tab === "registries") send("logins"); if (prefs.tab === "diagnostics") diagOpen(); render(); }
   else if ((el = t("[data-stab]"))) { prefs.tab = el.dataset.stab; if (prefs.tab === "about") { send("about"); send("nativebuild"); } if (prefs.tab === "storage") send("storage"); if (prefs.tab === "network") { send("proxy"); send("dockersock"); send("vmnet"); } if (prefs.tab === "builds") { send("buildwith"); send("buildersettings"); send("nativebuild"); } if (prefs.tab === "appearance") send("shellpath"); if (prefs.tab === "registries") { send("logins"); send("registryconfig"); } if (prefs.tab === "diagnostics") diagOpen(); render(); }
   else if (t("[data-stpick]")) { ui.stErr = ""; send("storagepick"); }
   else if (t("[data-streclaim]")) {
@@ -15298,16 +15102,6 @@ $("content").addEventListener("click", (ev) => {
   else if ((el = t("[data-startlogin]"))) setPref("startAtLogin", el.dataset.startlogin === "1");
   else if ((el = t("[data-stopquit]"))) setPref("stopOnQuit", el.dataset.stopquit === "1");
   else if ((el = t("[data-theme-pick]"))) setPref("theme", el.dataset.themePick);
-  else if ((el = t("[data-lang-mode]"))) {
-    closeMenu();
-    if (el.dataset.langMode === "system") setPref("lang", "system");
-    else if ((prefs.lang || "system") === "system") setPref("lang", lang());
-  }
-  else if ((el = t("#pref-lang"))) {
-    if (el.disabled) {}
-    else if (document.querySelector(".langmenu")) closeMenu();
-    else openLangMenu(el);
-  }
   else if ((el = t("[data-accent]"))) setPref("accent", el.dataset.accent);
   else if (t("[data-buildprune]")) { ui.bwPruning = true; send("buildprune"); render(); }
   else if ((el = t("[data-bldidle]"))) {
@@ -15374,10 +15168,6 @@ $("content").addEventListener("click", (ev) => {
   }
   else if ((el = t("[data-vmpower]"))) { el.disabled = true; powerEngine(el.dataset.vmpower); }
   else if ((el = t("[data-restartvm]"))) { el.disabled = true; el.textContent = tr("Restarting…"); restartVm(); }
-  else if ((el = t("[data-detail]"))) openDetail(el.dataset.detail);
-  else if (t("[data-ctrcompose]")) show("compose");
-  else if ((el = t("[data-img]"))) openImage(el.dataset.img);
-
   else if ((el = t("[data-copy]"))) {
     // Before data-img / data-detail: the tag copy sits inside those openers.
     send("copy", { name: el.dataset.copy }); copiedBtn(el);
@@ -15911,7 +15701,7 @@ function renderPod() {
   const d = k8s.detail, p = podOf(d);
   // Gone (deleted, or replaced by its deployment): back to the list.
   if (!p) { closePod(); return render(); }
-  setHTML($("title"), `<span class="crumb"><button data-kback>Pods</button><span aria-hidden="true">›</span><span>${esc(p.name)}</span></span>`);
+  setHTML($("title"), `<span class="crumb"><button data-kback>${tr("Pods")}</button><span aria-hidden="true">›</span><span>${esc(p.name)}</span></span>`);
   const tabs = [["info", tr("Info")], ["logs", tr("Logs")]].map(([id, label]) => `<button data-ktab="${id}" aria-current="${d.tab === id}">${label}</button>`).join("");
   const podKey = `${p.ns}/${p.name}`;
   const heading = `${k8sMem()}<div class="dhead">
@@ -18170,14 +17960,14 @@ const LISTS = {
     primary: () => `<button class="btn primary" data-ppopen aria-haspopup="dialog" aria-expanded="${pp.open}" title="${tr("Pull image")} (${PP_KEY})">${svgOf("pull")}${tr("Pull image")}</button>`,
   },
   volumes: {
-    all: () => ui.volumes || [], key: (v) => v.Name, name: (v) => v.Name, hit: (v) => match(v.Name, volPath(v)), noun: "volumes",
-    state: (v) => (volUsers(v) ? "inuse" : "unused"),
+    all: () => ui.volumes || [], key: (v) => v.Name, name: (v) => v.Name, hit: (v) => match(v.Name), noun: "volumes",
+    state: (v) => (volumeUsers(v).length ? "inuse" : "unused"),
     tabs: [["inuse", "In use", "moss"], ["unused", "Unused", "", true]],
     junk: { state: "unused", label: (n) => tr("Remove {n} unused", { n }), what: "unused volumes",
       tip: (xs) => tr(xs.length === 1 ? "Removes the {n} volume no container mounts. Its data is deleted for good." : "Removes the {n} volumes no container mounts. Their data is deleted for good.", { n: xs.length }) },
     remove: (v) => send("rmvol", { name: v.Name }),
     // In-use volumes refuse delete unless forced; leave those out of bulk Delete.
-    bulk: [["Delete", "trash", "danger", (v) => !volUsers(v)]],
+    bulk: [["Delete", "trash", "danger", (v) => !volumeUsers(v).length]],
   },
   networks: {
     all: () => ui.networks, key: (n) => n.Id, name: (n) => n.Name, hit: (n) => match(n.Name), noun: "networks", can: (n) => !BUILTIN_NETS.has(n.Name),
@@ -18852,7 +18642,9 @@ function pullWord() {
   const ps = [...ui.pulls.values()].filter((p) => pulling(p.name)), total = ps.reduce((a, p) => a + p.total, 0);
   return ps.length ? `Pulling ${ps.length}${total ? ` · ${Math.min(100, Math.floor(ps.reduce((a, p) => a + p.got, 0) / total * 100))}%` : ""}` : "";
 }
-const pullItem = () => (pullWord() ? `<span class="sep">·</span><button class="item" data-status-go="images" title="${tr("Show the pulls in Images")}">${svgOf("pull").replace("<svg", '<svg class="i"')}<span id="sb-pullt">${pullWord()}</span></button>` : "");
+function pullItem() {
+  return pullWord() ? `<span class="sep">·</span><button class="item" data-status-go="images" title="${tr("Show the pulls in Images")}">${svgOf("pull").replace("<svg", '<svg class="i"')}<span id="sb-pullt">${pullWord()}</span></button>` : "";
+}
 
 /* --- Registries ------------------------------------------------------------------------
    Signing in to a registry, as docker login does, so private images pull:

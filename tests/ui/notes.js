@@ -442,7 +442,8 @@ t("right-click New subfolder uses inline create then notemkdir", () => {
 });
 
 t("Chinese chrome for Notes", () => {
-  prefs.lang = "zh";
+  prefs.lang = "zh-Hans";
+  setLang("zh-Hans");
   paintChrome();
   show("notes");
   kiri.on({ type: "notes", items: [], tree: [] });
@@ -460,6 +461,7 @@ t("Chinese chrome for Notes", () => {
   eq(tr("Note already exists"), "便笺已存在", "note exists zh");
   eq(tr("Name required"), "请填写名称", "name required zh");
   prefs.lang = "en";
+  setLang("en");
   paintChrome();
   notesCloseCtx();
 });
