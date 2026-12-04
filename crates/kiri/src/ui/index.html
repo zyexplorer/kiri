@@ -12807,13 +12807,15 @@ const NOTES_URL = { test: (u) => typeof u === "string" && !u.includes("..") &&
   /^https:\/\/(runkiri\.com\/[A-Za-z0-9\-._~\/#]*|github\.com\/libracoder\/kiri\/releases\/[A-Za-z0-9\-._~\/#]*|github\.com\/libracoder\/kiri-forge(\/[A-Za-z0-9\-._~\/#]*)?)$/.test(u) };
 // Read more names where it leads: the release on GitHub, or a runkiri.com page.
 const notesMore = (url) => NOTES_URL.test(url) ? `<button class="more" data-wn="more">${url.startsWith("https://github.com/") ? tr("Read more on GitHub ↗") : tr("Read more on runkiri.com ↗")}</button>` : `<span class="more"></span>`;
+/* Fourth slot is the i18n key for the section heading (UI language), so a
+   Chinese or English notes file both show "新增" / "New" from the locale. */
 const WN_GROUPS = [
-  [/new|added|feature/i, "new", "sparkle"],
-  [/fix/i, "fix", "wrench"],
-  [/secur/i, "security", "shieldcheck"],
-  [/change/i, "better", "swap"],
-  [/improv|better|faster/i, "better", "trendup"],
-
+  [/new|added|feature|新增|新功能/i, "new", "sparkle", "New"],
+  [/fix|修复|修復/i, "fix", "wrench", "Fixed"],
+  [/secur|安全/i, "security", "shieldcheck", "Security"],
+  [/change|变更|變更/i, "better", "swap", "Improved"],
+  [/improv|better|faster|改进|改進|优化|優化/i, "better", "trendup", "Improved"],
+  [/also in|本线|本線|其他/i, "other", "dot", "Also in this line"],
 ];
 /* The Kiri Forge mark, as on runkiri.com. */
 const WN_ANVIL = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5h4V6h13.5v2.5c-2.9 0-4.7 1.5-5.2 4h-5.1C9.7 10.2 7.5 9.6 3 9.6z"/><path d="M10.6 12.5v3.2M14.9 12.5v3.2M7 19.5c.3-2.2 1.7-3.8 3.4-3.8h4.7c1.7 0 3.1 1.6 3.4 3.8z"/></svg>`;
@@ -12824,6 +12826,8 @@ function notesHtml(md, noFeat) {
   let g = null, i = 0;
   for (const line of md.split("\n")) {
     const h = line.match(/^#{1,4}\s+(.+)/), bullet = /^\s*[-*•]\s+/.test(line), text = line.replace(/^\s*[-*•]\s+/, "").trim();
+    // Skip the top "## Kiri x.y" title — the dialog already shows the version.
+    if (h && /^#{1,2}\s/.test(line) && !/^#{3,4}\s/.test(line)) continue;
     if (h) groups.push((g = { title: h[1].trim(), intro: [], items: [] }));
     else if (text) {
       if (!g) groups.push((g = { title: "", intro: [], items: [] }));
@@ -12848,8 +12852,10 @@ function notesHtml(md, noFeat) {
       const side = figs.length ? `<div class="wn-figs">${figs.map((m) => `<div class="wn-fig"><span class="v">${m[2] ? `${esc(m[2])} ` : ""}<b>${esc(m[3])}</b>${esc(m[4])}</span><span class="l">${esc(m[1])}</span></div>`).join("")}</div>${note ? `<div class="wn-fignote">${inline(note)}</div>` : ""}` : "";
       return `<section class="wn-feat"><div class="wn-feat-t">${mark}<span>${esc(feat[1])}</span></div>${plain.map((t) => `<p>${inline(t)}</p>`).join("")}${side}${tryRow}</section>`;
     }
-    const [, kind, icon] = WN_GROUPS.find(([re]) => re.test(x.title)) || [null, "other", "dot"];
-    const head = x.title ? `<h4><i><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH[icon]}"/></svg></i>${esc(x.title)}</h4>` : "";
+    const hit = WN_GROUPS.find(([re]) => re.test(x.title));
+    const [, kind, icon, label] = hit || [null, "other", "dot", x.title];
+    const title = label ? tr(label) : x.title;
+    const head = x.title || label ? `<h4><i><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH[icon]}"/></svg></i>${esc(title)}</h4>` : "";
     const intro = x.intro.map((t) => `<p class="wn-intro">${inline(t)}</p>`).join("");
     return `<section class="wn-group wn-${kind}">${head}${intro}${x.items.length ? `<ul>${x.items.map((t) => `<li style="--i:${i++}">${inline(t)}</li>`).join("")}</ul>` : ""}</section>`;
 
