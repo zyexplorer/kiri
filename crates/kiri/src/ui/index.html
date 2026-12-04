@@ -12093,7 +12093,7 @@ function renderBuilds() {
   const listHtml = items.length ? items.map((x) => {
     const k = blKind(x.status);
     return `<button class="bl-item" role="option" data-key="${esc(x.id)}" data-bl="${esc(x.id)}" aria-selected="${b.sel?.id === x.id}">
-      <span class="bl-st ${k}" title="${tr(blWord[k])}">${k === "run" ? '<i class="spin"></i>' : BL_ICON(k === "ok" ? "checkcircle" : k === "fail" ? "xcircle" : "minus")}</span>
+      <span class="bl-st ${k}" title="${blWord()[k]}">${k === "run" ? '<i class="spin"></i>' : BL_ICON(k === "ok" ? "checkcircle" : k === "fail" ? "xcircle" : "minus")}</span>
       <span class="bl-txt"><b>${esc(x.name || x.id)}</b><small>${blDur(blSpan(x.started, x.completed))}${x.started ? ` · ${ago(Date.parse(x.started) / 1000)}` : ""}</small></span></button>`;
   }).join("") : `<p class="bl-none">${tr("No build matches.")}</p>`;
   const selId = b.sel?.id || "", sameBuild = selId === detailEl._buildId;

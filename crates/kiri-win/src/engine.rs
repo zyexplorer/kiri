@@ -369,13 +369,14 @@ fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
                 refresh();
             }
             Ok(Cmd::Pull(name)) => pull(name),
-            Ok(Cmd::Run(name, env)) => {
-                let name_err = name.clone();
+            Ok(Cmd::Run(a)) => {
+                let name_err = a.image.clone();
                 if !crate::win::spawn_logged("kiri-run-image", move || {
                     // The page shows Starting… until this says how it went.
                     // Name/port conflicts stay on the Run popover (`message`);
                     // other failures toast from the page when no popover is open.
-                    let result = run_image(&name, &env);
+                    let name = a.image.clone();
+                    let result = run_image(&a);
                     let message = result.as_ref().err().map(std::string::ToString::to_string);
                     emit(json!({"type": "ran", "name": name, "error": result.is_err(), "message": message}).to_string());
                     act(result);

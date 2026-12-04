@@ -113,7 +113,7 @@ fn resolve_in(name: &str, dir: &Path, file_exists: impl FnOnce(&Path) -> bool) -
     // Explorer lives in Windows\, not System32 — resolving it under System32
     // makes every Reveal / Open log file click fail silently (spawn ENOENT).
     if name.eq_ignore_ascii_case("explorer.exe") || name.eq_ignore_ascii_case("explorer") {
-        return dir.parent().unwrap_or(dir.as_path()).join("explorer.exe");
+        return dir.parent().unwrap_or(dir).join("explorer.exe");
     }
     let mut leaf = name.to_owned();
     if !leaf.to_ascii_lowercase().ends_with(".exe") {

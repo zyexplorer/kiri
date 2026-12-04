@@ -2220,7 +2220,7 @@ fn host_wsl_distros() -> Vec<String> {
         if let Some(d) = DEFAULT.get() {
             return Some(d.clone());
         }
-        let d = crate::setup::distros()?.into_iter().find(|d| valid_wsl_distro(d))?;
+        let d = crate::setup::distros().into_iter().find(|d| valid_wsl_distro(d))?;
         let _ = DEFAULT.set(d.clone());
         Some(d)
     });

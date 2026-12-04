@@ -339,9 +339,21 @@ fn private_kiri_dir() -> io::Result<PathBuf> {
     Ok(p.join("Kiri"))
 }
 
-/// `%LOCALAPPDATA%\Kiri`, for non-update callers (`sync_engine`, `catch_up_engine`).
+/// Where engine binaries are synced from for `sync_engine` / `catch_up_engine`.
+///
+/// Debug (`cargo run -p kiri-win` / `cargo xtask windows-dev`) prefers
+/// `target/kiri-windows-*` so the shell and musl engine stay on the same
+/// version — same idea as macOS `app-dev`. Release / portable / AppData keep
+/// using the folder beside `kiri-win.exe` (or `%LOCALAPPDATA%\Kiri`).
 #[cfg(windows)]
 fn dir() -> PathBuf {
+    #[cfg(debug_assertions)]
+    {
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/kiri-windows-{}", std::env::consts::ARCH));
+        if bundled.join("kiri").is_file() {
+            return bundled;
+        }
+    }
     let portable = crate::paths::kiri_dir();
     if portable.join("kiri-win.exe").is_file() {
         return portable;

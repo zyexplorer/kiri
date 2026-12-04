@@ -36,7 +36,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, 
 use windows::Win32::UI::Shell::{
     FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, ShellExecuteW, Shell_NotifyIconW, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
     FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4, SIGDN_FILESYSPATH,
+    NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -46,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, HHOOK, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW,
     KBDLLHOOKSTRUCT, LLKHF_UP, LR_DEFAULTCOLOR, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NCACTIVATE,
-    WM_RBUTTONUP, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    WM_NULL, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 pub const CLASS: PCWSTR = w!("KiriWindow");
@@ -63,6 +63,9 @@ const WM_PICK_FILE: u32 = WM_APP + 4;
 const WM_PICK_FOLDER: u32 = WM_APP + 5;
 /// Ctrl+` terminal toggle from the low-level keyboard hook (focus/IME safe).
 const WM_TERM_TOGGLE: u32 = WM_APP + 6;
+/// Tray Quit: posted after the popup menu unwinds so a nested TrackPopupMenu
+/// (or a second WM_CONTEXTMENU) cannot swallow PostQuitMessage.
+const WM_TRAY_QUIT: u32 = WM_APP + 7;
 /// Scan code for the physical `` ` `` / `~` key (US/CN layouts).
 const SCAN_BACKQUOTE: u32 = 0x29;
 
@@ -1091,15 +1094,23 @@ fn tray_tr(en: &str) -> String {
 /// The tray's right-click menu, as the Mac's menu bar menu: the VM's state,
 /// running containers (click one to open it), Start/Stop, Quit.
 fn tray_menu(hwnd: HWND) {
+    // NOTIFYICON_VERSION_4 can deliver both WM_RBUTTONUP and WM_CONTEXTMENU for
+    // one right-click; ignore a nested open so Quit is not flashed away.
+    thread_local!(static OPEN: Cell<bool> = const { Cell::new(false) });
+    if OPEN.with(|o| o.replace(true)) {
+        return;
+    }
     let menu = TRAY_MENU.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let prefs = crate::engine::prefs_fast();
-    let vm = if menu.vm.is_empty() { "…".to_owned() } else { tray_tr(&menu.vm) };
     // SAFETY: a popup menu made, shown and destroyed here, for our window.
     unsafe {
-        let Ok(m) = CreatePopupMenu() else { return };
+        let Ok(m) = CreatePopupMenu() else {
+            OPEN.with(|o| o.set(false));
+            return;
+        };
         let item = |flags, id: usize, text: &str| {
             let _ = AppendMenuW(m, flags, id, &HSTRING::from(text));
         };
+        let vm = if menu.vm.is_empty() { "…".to_owned() } else { tray_tr(&menu.vm) };
         item(MF_STRING, ID_OPEN, &tray_tr("Open Kiri"));
         item(MF_SEPARATOR, 0, "");
         item(MF_STRING | MF_GRAYED, 0, &format!("Kiri: {vm}"));
@@ -1117,7 +1128,10 @@ fn tray_menu(hwnd: HWND) {
         // The menu closes when clicking elsewhere only if we are foreground.
         let _ = SetForegroundWindow(hwnd);
         let chosen = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, Some(0), hwnd, None).0 as usize;
+        // Required after TrackPopupMenu so the next click is not swallowed.
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(m);
+        OPEN.with(|o| o.set(false));
         let tray_cmd = |c: &str| TRAY.with(|t| if let Some(f) = t.borrow().as_ref() { f(c) });
         match chosen {
             ID_OPEN => show(),
@@ -1125,10 +1139,7 @@ fn tray_menu(hwnd: HWND) {
             ID_STOP => tray_cmd("stop"),
             ID_UPDATE => tray_cmd("update"),
             ID_QUIT => {
-                if prefs["stopOnQuit"] == true {
-                    crate::engine::stop();
-                }
-                PostQuitMessage(0);
+                let _ = PostMessageW(Some(hwnd), WM_TRAY_QUIT, WPARAM(0), LPARAM(0));
             }
             n if n >= ID_CONTAINER => {
                 if let Some((id, _)) = menu.running.get(n - ID_CONTAINER) {
@@ -1162,15 +1173,26 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_SIZE => with_ui_soon(|ui| ui.resize()),
         WM_CLOSE => with_ui_soon(Ui::close),
+        WM_TRAY_QUIT => {
+            if crate::engine::prefs_fast()["stopOnQuit"] == true {
+                crate::engine::stop();
+            }
+            // SAFETY: ends this thread's message loop.
+            unsafe { PostQuitMessage(0) };
+        }
         WM_TRAY => match (lparam.0 & 0xffff) as u32 {
-            WM_LBUTTONUP => {
+            // VERSION_4: NIN_SELECT; older shell callbacks still use WM_LBUTTONUP.
+            WM_LBUTTONUP | NIN_SELECT => {
                 if with_ui(|ui| ui.visible()) == Some(true) {
                     with_ui(Ui::hide);
                 } else {
                     show();
                 }
             }
-            WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(hwnd),
+            // VERSION_4 sends WM_CONTEXTMENU for right-click and may also send
+            // WM_RBUTTONUP; handling both opened the menu twice so Quit flashed
+            // once and only exited on the second try.
+            WM_CONTEXTMENU => tray_menu(hwnd),
             _ => {}
         },
         m if m == taskbar_created() => tray_install(hwnd, icon(16)),
@@ -1196,9 +1218,10 @@ fn start_webview(hwnd: HWND, generation: u64) -> windows::core::Result<()> {
     let env_done = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env: Option<ICoreWebView2Environment>| {
         if let Err(e) = &result {
             crate::serve::log(&format!("webview environment: {e}"));
+            let msg = e.to_string();
             with_ui_soon(move |ui| {
                 ui.webview_failed(generation);
-                webview_failed(&e.to_string());
+                webview_failed(&msg);
             });
             return result;
         }
@@ -1213,9 +1236,10 @@ fn start_webview(hwnd: HWND, generation: u64) -> windows::core::Result<()> {
         let ctl_done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, ctl: Option<ICoreWebView2Controller>| {
             if let Err(e) = &result {
                 crate::serve::log(&format!("webview controller: {e}"));
+                let msg = e.to_string();
                 with_ui_soon(move |ui| {
                     ui.webview_failed(generation);
-                    webview_failed(&e.to_string());
+                    webview_failed(&msg);
                 });
                 return result;
             }
@@ -1228,9 +1252,10 @@ fn start_webview(hwnd: HWND, generation: u64) -> windows::core::Result<()> {
             };
             if let Err(e) = webview_ready(hwnd, generation, &env_for_page, ctl) {
                 crate::serve::log(&format!("webview: {e}"));
+                let msg = e.to_string();
                 with_ui_soon(move |ui| {
                     ui.webview_failed(generation);
-                    webview_failed(&e.to_string());
+                    webview_failed(&msg);
                 });
             }
             Ok(())
@@ -1238,9 +1263,10 @@ fn start_webview(hwnd: HWND, generation: u64) -> windows::core::Result<()> {
         // SAFETY: our window, on its thread.
         let r = unsafe { env.CreateCoreWebView2Controller(hwnd, &ctl_done) };
         if let Err(e) = &r {
+            let msg = e.to_string();
             with_ui_soon(move |ui| {
                 ui.webview_failed(generation);
-                webview_failed(&e.to_string());
+                webview_failed(&msg);
             });
         }
         r
