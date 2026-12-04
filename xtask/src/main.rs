@@ -1415,7 +1415,12 @@ fn dmg(root: &Path, app: &Path, arch: Arch, lite: bool) -> io::Result<PathBuf> {
     let dmgbuild = venv.join("bin/dmgbuild");
     if !Command::new(&dmgbuild).arg("--help").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) {
         let _ = fs::remove_dir_all(&venv);
-        run(Command::new("python3").args(["-m", "venv"]).arg(&venv))?;
+        // dmgbuild 1.6.7 needs Python ≥3.10; macOS /usr/bin/python3 is often 3.9.
+        let py = ["python3.12", "python3.11", "python3.10", "python3"]
+            .into_iter()
+            .find(|p| Command::new(p).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+            .unwrap_or("python3");
+        run(Command::new(py).args(["-m", "venv"]).arg(&venv))?;
         run(Command::new(venv.join("bin/pip")).args(["install", "--quiet", "--disable-pip-version-check", &format!("dmgbuild=={DMGBUILD}")]))?;
     }
     let bg = root.join("target/dmg-background");
