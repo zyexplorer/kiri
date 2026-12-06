@@ -755,13 +755,15 @@ h2 .beta { vertical-align: 3px; }
 .proj-term-wrap,
 .proj-htx,
 .proj-htx .xterm,
-.proj-htx .xterm-viewport { background: var(--term-bg); color: var(--term-fg); }
+.proj-htx .xterm .xterm-viewport,
+.proj-htx .xterm .xterm-screen,
+.proj-htx .xterm-scrollable-element { background: var(--term-bg); background-color: var(--term-bg); color: var(--term-fg); }
 .proj-htx { position: absolute; inset: 0; padding: 0; border: 0; outline: none; overflow: hidden; }
 .proj-htx[hidden] { display: none !important; }
 .proj-htx .xterm { height: 100%; width: 100%; box-sizing: border-box; padding: 0; border: 0; outline: none; }
 /* Kill native viewport gutter; keep it behind the scrollable clip port. */
-.proj-htx .xterm-viewport,
-.htx .xterm-viewport {
+.proj-htx .xterm .xterm-viewport,
+.htx .xterm .xterm-viewport {
   overflow: hidden !important; pointer-events: none; z-index: 0;
 }
 .proj-htx .xterm-scrollable-element,
@@ -3462,7 +3464,8 @@ main { position: relative; }
 .htsplit.v > .htdiv { height: 4px; cursor: row-resize; }
 .htdiv::after { content: ""; position: absolute; inset: -3px; }
 .htdiv:hover, .htdiv.drag { background: var(--blue); }
-.htpane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
+/* term-bg fills zoom / fit gaps so light theme never shows a black strip under the canvas. */
+.htpane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--term-bg); }
 .htpt { flex: none; height: 20px; display: none; align-items: center; gap: 6px; padding: 0 8px; font-size: var(--fs-small); color: var(--faint); border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); white-space: nowrap; overflow: hidden; }
 .htbody.many .htpt { display: flex; }
 .htname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -3477,8 +3480,12 @@ main { position: relative; }
 /* xterm measures the page in pixels: the window's text size (zoom on the
    body) is undone here, and the terminal has its own size instead. */
 .htx { flex: 1; min-height: 0; min-width: 0; padding: 0; overflow: hidden; zoom: var(--ht-unzoom, 1); background: var(--term-bg); }
-.htx .xterm { height: 100%; width: 100%; box-sizing: border-box; padding: 0; border: 0; outline: none; background: var(--term-bg); color: var(--term-fg); }
-.htx .xterm-viewport { background: var(--term-bg); }
+.htx .xterm { height: 100%; width: 100%; box-sizing: border-box; padding: 0; border: 0; outline: none; background: var(--term-bg); background-color: var(--term-bg); color: var(--term-fg); }
+/* Beat xterm.css `.xterm .xterm-viewport { background:#000 }` (later <style>, same
+   specificity would leave a black band under the canvas in light theme). */
+.htx .xterm .xterm-viewport,
+.htx .xterm .xterm-screen,
+.htx .xterm-scrollable-element { background: var(--term-bg); background-color: var(--term-bg); }
 .htmsg { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); max-width: 80%; text-align: center; color: var(--muted); }
 .htmsg b { display: block; color: var(--text); margin-bottom: 4px; }
 .htpop, .htmenu { position: absolute; z-index: 30; top: 30px; background: var(--raised); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 14px 40px rgb(0 0 0 / .45); }
@@ -3518,6 +3525,14 @@ main { position: relative; }
 #strip-term svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; width: 17px; height: 17px; }
 </style>
 <style>/*XTERM_CSS*/</style>
+<style>
+/* Must follow xterm.css: viewport defaults to #000 and would paint light-theme gaps black. */
+.htx .xterm .xterm-viewport, .htx .xterm .xterm-screen, .htx .xterm-scrollable-element,
+.proj-htx .xterm .xterm-viewport, .proj-htx .xterm .xterm-screen, .proj-htx .xterm-scrollable-element {
+  background: var(--term-bg) !important; background-color: var(--term-bg) !important; color: var(--term-fg);
+}
+.htx .composition-view, .proj-htx .composition-view { background: var(--term-bg) !important; color: var(--term-fg) !important; }
+</style>
 </head>
 <body data-vm="stopped">
 
@@ -19127,6 +19142,19 @@ function htStart(p) {
   send("term", { name: "open", id: p.id, value: { shell: p.shell, cols: term.cols, rows: term.rows } });
   p.opened = true;
 }
+/** Keep drawer chrome the same colour as the xterm canvas (avoids black strips). */
+function htSyncBg(p) {
+  const { background: bg, foreground: fg } = htTheme();
+  document.documentElement.style.setProperty("--term-bg", bg);
+  document.documentElement.style.setProperty("--term-fg", fg);
+  const paint = (el) => { if (el) { el.style.background = bg; el.style.backgroundColor = bg; } };
+  paint(p?.el);
+  paint(p?.el?.querySelector?.(".htx"));
+  paint(p?.el?.querySelector?.(".xterm"));
+  paint(p?.el?.querySelector?.(".xterm-viewport"));
+  paint(p?.el?.querySelector?.(".xterm-screen"));
+  paint(p?.el?.querySelector?.(".xterm-scrollable-element"));
+}
 function htFitOne(p) {
   if (!p.term || !p.el.isConnected || !p.el.offsetWidth) return;
   try {
@@ -19139,6 +19167,7 @@ function htFitOne(p) {
     } else {
       p.fit.fit();
     }
+    htSyncBg(p);
   } catch { /* not laid out yet */ }
 }
 function htFitAll() { for (const id of htTab() ? htLeaves(htTab().tree) : []) htFitOne(htPane(id)); }
