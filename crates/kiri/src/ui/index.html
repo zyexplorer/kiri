@@ -7251,7 +7251,7 @@ function groupActed(project) {
 // What each service is made of (its logo, language and role) is the engine's work
 // (ui/composetech.rs); the page only draws it. Each logo goes into the page once,
 // as a <symbol>, and every tile points at it.
-const cmp = { list: null, asked: 0, opening: null, failed: null, open: null, tab: "structure", file: null, draft: null, plan: null, seq: 0, applying: null, logs: null, logNewest: false, map: { z: null, focus: null, q: "" }, key: "", conflict: null, kept: null, unapplied: null, sig: "" };
+const cmp = { list: null, asked: 0, opening: null, failed: null, open: null, tab: "structure", sfilter: "all", logSvc: null, file: null, draft: null, plan: null, seq: 0, applying: null, logs: null, logNewest: false, map: { z: null, focus: null, q: "" }, key: "", conflict: null, kept: null, unapplied: null, sig: "" };
 
 const LOGO_HEX = {};
 function cmpLogos(logos) {
@@ -7565,10 +7565,20 @@ function cmpTab(p) {
     spanRows(); fitColumns();
   } else if (cmp.tab === "logs") {
     if (!cmp.logs) { send("composelogs", { name: p.name }); cmp.logs = { loading: true }; }
-    const lines = cmp.logs.lines || [], svcs = [...new Set(lines.map((l) => l.svc))];
-    const shown = cmp.logNewest ? [...lines].reverse() : lines;
-    const logHtml = `<div class="logbar"><span class="spacer" style="flex:1"></span>${logSortBtn(cmp.logNewest, "data-cmplogsort")}${btn(tr("Refresh"), "data-cmplogs")}</div><div class="cmp-logs">${cmp.logs.loading ? `<p>${cmpSpin()}</p>` : cmp.logs.error ? `<p class="warn">${esc(cmp.logs.error)}</p>` : !shown.length ? `<p class="muted">${tr("No logs yet.")}</p>`
-      : shown.map((l) => `<div><span class="t">${esc(l.t.slice(11, 19))}</span><span class="svc" style="color:var(--c${svcs.indexOf(l.svc) % 5})" title="${esc(l.svc)}">${esc(l.svc)}</span>${esc(l.text)}</div>`).join("")}</div>`;
+    const lines = cmp.logs.lines || [];
+    // One service at a time: merged project logs are hard to read. Prefer the
+    // file's service order, then any name that only appears in the log stream.
+    const fromFile = (p.services || []).map((s) => s.name);
+    const fromRun = ui.containers.filter((c) => cmpOf(c) === p.name).map((c) => c.Labels?.["com.docker.compose.service"]).filter(Boolean);
+    const fromLog = lines.map((l) => l.svc).filter(Boolean);
+    const svcs = [...new Set([...fromFile, ...fromRun, ...fromLog])];
+    if (svcs.length && (!cmp.logSvc || !svcs.includes(cmp.logSvc))) cmp.logSvc = svcs[0];
+    const svc = cmp.logSvc;
+    let shown = svc ? lines.filter((l) => l.svc === svc) : lines;
+    if (cmp.logNewest) shown = [...shown].reverse();
+    const pills = svcs.map((s, i) => `<button class="ltab" data-cmplogsvc="${esc(s)}" aria-pressed="${svc === s}"><i class="dot" style="background:var(--c${i % 5})"></i>${esc(s)}<span class="n">${lines.filter((l) => l.svc === s).length || ""}</span></button>`).join("");
+    const logHtml = `<div class="logbar"><span class="ltabs cmp-logsvcs">${pills}</span><span class="spacer" style="flex:1"></span>${logSortBtn(cmp.logNewest, "data-cmplogsort")}${btn(tr("Refresh"), "data-cmplogs")}</div><div class="cmp-logs">${cmp.logs.loading ? `<p>${cmpSpin()}</p>` : cmp.logs.error ? `<p class="warn">${esc(cmp.logs.error)}</p>` : !svcs.length ? `<p class="muted">${tr("No logs yet.")}</p>` : !shown.length ? `<p class="muted">${tr("No logs yet.")}</p>`
+      : shown.map((l) => `<div><span class="t">${esc(l.t.slice(11, 19))}</span>${esc(l.text)}</div>`).join("")}</div>`;
     if (logHtml === el._cmpLogHtml && el.querySelector(".cmp-logs")) return;
     const prev = el.querySelector(".cmp-logs"), lTop = prev?.scrollTop || 0, lLeft = prev?.scrollLeft || 0;
     const sortFlipped = cmp._logSortFlip; cmp._logSortFlip = false;
@@ -7576,6 +7586,7 @@ function cmpTab(p) {
     el._cmpLogHtml = logHtml;
     const now = el.querySelector(".cmp-logs");
     cmpFill(now);
+    el.querySelector(".cmp-logsvcs .ltab[aria-pressed=true]")?.scrollIntoView({ inline: "nearest", block: "nearest" });
     if (sortFlipped && now) { now.scrollTop = 0; now.scrollLeft = lLeft; }
     else if (prev && now) { now.scrollTop = lTop; now.scrollLeft = lLeft; }
   } else cmpFileTab(p, el);
@@ -7997,6 +8008,7 @@ function composeClick(t) {
   }
   else if (t("[data-cmplogs]")) { cmp.logs = null; render(); }
   else if (t("[data-cmplogsort]")) { cmp.logNewest = !cmp.logNewest; cmp._logSortFlip = true; render(); }
+  else if ((el = t("[data-cmplogsvc]"))) { cmp.logSvc = el.dataset.cmplogsvc; const tab = $("cmp-tab"); if (tab) tab._cmpLogHtml = ""; render(); }
 
   else if ((el = t("[data-cmplogof]"))) openDetailLogs(el.dataset.cmplogof);
   else return false;
