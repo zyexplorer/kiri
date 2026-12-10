@@ -104,7 +104,18 @@ input.field::placeholder { color: var(--faint); }
 
 /* --- sidebar -------------------------------------------------------------------------- */
 aside { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column;
-        padding: 8px 12px 14px; gap: 2px; }
+        padding: 8px 12px 14px; gap: 2px; min-height: 0; }
+/* Menu list scrolls when the window is short; the VM card stays pinned below. */
+.side-nav {
+  flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 28%, transparent) color-mix(in srgb, var(--text) 6%, transparent);
+}
+.side-nav::-webkit-scrollbar { width: 6px; }
+.side-nav::-webkit-scrollbar-track { background: transparent; }
+.side-nav::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 28%, transparent); border-radius: 99px; }
+.side-nav::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--text) 40%, transparent); }
 
 /* --- the strip ----------------------------------------------------------------------------
    Across the top: on the Mac it holds the traffic lights (ui/mod.rs moves
@@ -783,7 +794,7 @@ h2 .beta { vertical-align: 3px; }
   .proj-ide-main { min-height: 320px; }
 }
 
-.vm { margin-top: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 10px; }
+.vm { flex: none; margin-top: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 10px; }
 .vm-head { display: flex; align-items: center; gap: 7px; font-weight: 600; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
 [data-vm=running] .dot { background: var(--moss); box-shadow: 0 0 0 3px color-mix(in srgb, var(--moss) 25%, transparent); }
@@ -3550,7 +3561,7 @@ main { position: relative; }
 </header>
 
 <aside>
-
+  <div class="side-nav">
   <div class="navlabel" id="docker-label"><span data-i18n="Docker">Docker</span><button class="kwrench" id="theme-toggle"><svg class="i" viewBox="0 0 256 256"></svg></button></div>
   <nav>
     <button data-view="containers"><svg class="i" viewBox="0 0 256 256" data-ph="cube"></svg><span class="lbl" data-i18n="Containers">Containers</span><span class="count" id="n-containers">0</span></button>
@@ -3575,6 +3586,7 @@ main { position: relative; }
     <button data-view="notes"><svg class="i" viewBox="0 0 256 256" data-ph="notepad"></svg><span class="lbl" data-i18n="Notes">Notes</span></button>
     <button data-view="settings"><svg class="i" viewBox="0 0 256 256" data-ph="gear"></svg><span class="lbl" data-i18n="Settings">Settings</span></button>
   </nav>
+  </div>
 
   <section class="vm">
     <div class="vm-head"><i class="dot"></i><span id="vm-name">Linux VM</span><span id="vm-state">Stopped</span></div>
