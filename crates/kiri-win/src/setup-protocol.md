@@ -20,7 +20,7 @@ way the main page does: it sends JSON strings with
 | `setup-cancel` | | any progress screen → "Cancel" (back to the step's start) |
 | `setup-retry` | | error → "Try again" |
 | `setup-skip-test` | | engine step → "Skip for now" while the alpine test is running or after it errors (continues to Docker tools; for offline / mainland China installs that already have a local image or will pull later). Works during a hung Hub pull, not only after failure. |
-| `setup-use-local` | `which`: `"wsl"` or `"ubuntu"` (optional; inferred from the current step) | Welcome → "I already have the installer…"; download error → "Use a local file…" (stages the pinned MSI / `.wsl` into downloads after SHA-256 check, then continues the step) |
+| `setup-use-local` | `which`: `"wsl"`, `"ubuntu"`, or `"kiri"` (optional; inferred from the current step) | Welcome → "I already have the installer…"; Choose / Kiri Linux → "I already have Kiri Linux…" / "Use a local file…"; Ubuntu download → local `.wsl`; error → "Use a local file…" (WSL/Ubuntu: SHA-256 of the pin; Kiri Linux: soft-check gzip ≥ 1 MB into `downloads/kiri-linux.tar.gz`, then continues the step) |
 | `setup-default` | `value`: bool | Docker tools → "Make Kiri the default for docker" checkbox |
 | `setup-build` | `value`: `"docker"` or `"kiri"` | Docker tools → Builds (shown only with another engine and Kiri not made docker's default): "Keep building with Docker" / "Build with Kiri" |
 | `setup-autostart` | `value`: bool | Ready → "Start Kiri when I sign in" |

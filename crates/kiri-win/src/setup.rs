@@ -72,6 +72,11 @@ pub(crate) const KIRI_DISTRO: &str = "kiri";
 /// Browser download, then Welcome → "I already have the installer…" (SHA-256 checked).
 const WSL_ALT_URL: &str = "https://docsys.tongluegroup.com:9090/DocSystem/web/project.html?vid=1&shareId=236494149";
 
+/// Person-chosen `kiri-linux.tar.gz` staged under downloads (bypasses bundle SHA
+/// so a portable/offline copy of the same arch can be imported). Soft-checked
+/// as gzip ≥ 1 MB — not the release pin.
+const LOCAL_KIRI_FILE: &str = "kiri-linux.tar.gz";
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -421,7 +426,16 @@ pub fn needed() -> bool {
         return false;
     }
     let s = saved();
-    !s.done || s.distro.as_deref().is_none_or(|d| !distros().iter().any(|x| x == d))
+    // `distros()` always answers today; wrap as Some so a future Option list
+    // (WSL timeout → None) can skip re-opening setup without changing callers.
+    needs_setup(s.done, s.distro.as_deref(), || Some(distros()))
+}
+
+/// Setup is needed when it never finished, or its distro has gone from
+/// WSL's list. A WSL that does not answer (`listed` gives None) is not a
+/// missing one: the main window says why the engine is down.
+fn needs_setup(done: bool, distro: Option<&str>, listed: impl FnOnce() -> Option<Vec<String>>) -> bool {
+    !done || distro.is_none_or(|d| listed().is_some_and(|l| !l.iter().any(|x| x == d)))
 }
 
 /// The step to show now, from what is on this PC.
@@ -598,6 +612,61 @@ fn stage_local(pin: &Pin, title: &str, filter_label: &str, filter_pattern: &str)
     Ok(true)
 }
 
+fn local_kiri_path() -> PathBuf {
+    dir().join("downloads").join(LOCAL_KIRI_FILE)
+}
+
+/// Soft-check a person-chosen kiri-linux archive (gzip magic + ≥ 1 MB).
+fn looks_like_kiri_linux_tar(path: &Path) -> io::Result<()> {
+    let meta = std::fs::metadata(path)?;
+    if meta.len() < 1_000_000 {
+        return Err(io::Error::other("that file is too small to be kiri-linux.tar.gz"));
+    }
+    let mut f = std::fs::File::open(path)?;
+    let mut magic = [0u8; 2];
+    f.read_exact(&mut magic)?;
+    if magic != [0x1f, 0x8b] {
+        return Err(io::Error::other("that file is not a gzip archive (expected kiri-linux.tar.gz)"));
+    }
+    Ok(())
+}
+
+/// Offline / portable: pick `kiri-linux.tar.gz`, stage it under downloads
+/// (no bundle SHA — release pins differ across builds). Soft-checked only.
+fn stage_local_kiri() -> io::Result<bool> {
+    if let Some(e) = crate::win::arch_mismatch() {
+        return Err(io::Error::other(e));
+    }
+    let Some(src) = crate::app::pick_file_blocking("Choose Kiri Linux (kiri-linux.tar.gz)", "Kiri Linux (*.tar.gz)", "*.tar.gz") else {
+        return Ok(false);
+    };
+    if !src.is_file() {
+        return Err(io::Error::other(format!("could not read {}", src.display())));
+    }
+    looks_like_kiri_linux_tar(&src)?;
+    let dl = dir().join("downloads");
+    std::fs::create_dir_all(&dl)?;
+    let dest = local_kiri_path();
+    if src != dest {
+        let part = dl.join(format!("{LOCAL_KIRI_FILE}.part"));
+        let _ = std::fs::remove_file(&part);
+        std::fs::copy(&src, &part).map_err(|e| io::Error::other(format!("could not copy {}: {e}", src.display())))?;
+        looks_like_kiri_linux_tar(&part)?;
+        std::fs::rename(&part, &dest)?;
+    }
+    Ok(true)
+}
+
+/// Prefer a staged local archive; otherwise the verified bundle copy.
+fn kiri_linux_tar() -> io::Result<PathBuf> {
+    let local = local_kiri_path();
+    if local.is_file() {
+        looks_like_kiri_linux_tar(&local)?;
+        return Ok(local);
+    }
+    verified("kiri-linux.tar.gz")
+}
+
 /// Downloads `pin` into %LOCALAPPDATA%\Kiri\downloads with curl.exe (part
 /// of Windows), showing bytes, speed and time left, then checks its SHA-256.
 fn download(pin: &Pin, task_index: usize) -> io::Result<PathBuf> {
@@ -761,11 +830,17 @@ fn install_linux(kind: &str) -> io::Result<()> {
     let distro = if kind == "kiri" {
         update(|s| s.tasks = tasks(&[tr("Unpack Kiri Linux"), tr("Add it to WSL"), tr("Start it")]));
         task(0, "active", "");
-        let tar = verified("kiri-linux.tar.gz")?;
-        task(0, "done", &format!("{} MB", std::fs::metadata(&tar)?.len().div_ceil(1_000_000)));
+        let tar = kiri_linux_tar()?;
+        let from_local = tar == local_kiri_path();
+        task(0, "done", &format!("{} MB{}", std::fs::metadata(&tar)?.len().div_ceil(1_000_000), if from_local { " · local" } else { "" }));
         task(1, "active", "");
         if !distros().iter().any(|d| d == KIRI_DISTRO) {
-            log_line(&format!("wsl --import {KIRI_DISTRO} {} kiri-linux.tar.gz --version 2", base.join(KIRI_DISTRO).display()));
+            log_line(&format!(
+                "wsl --import {KIRI_DISTRO} {} {} --version 2{}",
+                base.join(KIRI_DISTRO).display(),
+                if from_local { "downloads/kiri-linux.tar.gz" } else { "kiri-linux.tar.gz" },
+                if from_local { " (local file)" } else { "" }
+            ));
             wsl_ok(quiet("wsl.exe").args(["--import", KIRI_DISTRO]).arg(base.join(KIRI_DISTRO)).arg(&tar).args(["--version", "2"]))?;
         }
         task(1, "done", "");
@@ -846,7 +921,18 @@ fn wsl_ok(cmd: &mut Command) -> io::Result<()> {
         return Ok(());
     }
     let text = wsl_text(&out.stdout) + &wsl_text(&out.stderr);
-    Err(io::Error::other(text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("WSL failed").to_owned()))
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("WSL failed");
+    // WSL --import with VMP / hypervisor features off often says this; map
+    // to the same wording install_wsl uses so setup.html can translate it.
+    let line = if line.contains("required features are not installed")
+        || line.contains("未安装所需的特性")
+        || line.contains("未安裝所需的功能")
+    {
+        "Windows could not turn on Virtual Machine Platform (is virtualization on in the BIOS?)"
+    } else {
+        line
+    };
+    Err(io::Error::other(line.to_owned()))
 }
 
 fn docker() -> PathBuf {
@@ -1455,8 +1541,8 @@ pub fn on_message(msg: &str) {
             }
             run("tools", || skip_test_now());
         }
-        // Offline / flaky download: pick the pinned MSI or .wsl, verify it,
-        // stage it where download() looks, then continue the step.
+        // Offline / flaky download: pick the pinned MSI or .wsl (SHA-256), or
+        // a soft-checked kiri-linux.tar.gz; stage under downloads, then continue.
         "setup-use-local" => {
             if BUSY.load(Ordering::SeqCst) {
                 return;
@@ -1469,20 +1555,26 @@ pub fn on_message(msg: &str) {
             let which = match v["which"].as_str() {
                 Some("ubuntu") => "ubuntu",
                 Some("wsl") => "wsl",
+                Some("kiri") => "kiri",
                 _ if step == "linux" && linux.as_deref() == Some("ubuntu") => "ubuntu",
+                _ if step == "linux" || step == "choose" => "kiri",
                 _ => "wsl",
             };
             std::thread::spawn(move || {
-                let staged = if which == "ubuntu" {
-                    stage_local(&UBUNTU, "Choose the Ubuntu WSL image", "Ubuntu WSL (*.wsl)", "*.wsl")
-                } else {
-                    stage_local(&WSL_MSI, "Choose the WSL installer", "WSL installer (*.msi)", "*.msi")
+                let staged = match which {
+                    "ubuntu" => stage_local(&UBUNTU, "Choose the Ubuntu WSL image", "Ubuntu WSL (*.wsl)", "*.wsl"),
+                    "kiri" => stage_local_kiri(),
+                    _ => stage_local(&WSL_MSI, "Choose the WSL installer", "WSL installer (*.msi)", "*.msi"),
                 };
                 match staged {
                     Ok(false) => {}
                     Ok(true) if which == "ubuntu" => {
                         update(|s| s.linux = Some("ubuntu".into()));
                         run("linux", || install_linux("ubuntu"));
+                    }
+                    Ok(true) if which == "kiri" => {
+                        update(|s| s.linux = Some("kiri".into()));
+                        run("linux", || install_linux("kiri"));
                     }
                     Ok(true) => run("wsl", install_wsl),
                     Err(e) => {
@@ -1521,6 +1613,26 @@ mod tests {
         assert_eq!(super::test_failure(run), "the test container did not run: no space left on device");
         assert_eq!(super::test_failure("something odd\n"), "the test container did not run: something odd");
         assert_eq!(super::test_failure(""), "the test container did not run");
+    }
+
+    #[test]
+    fn looks_like_kiri_linux_tar_checks_gzip_and_size() {
+        let dir = std::env::temp_dir().join(format!("kiri-setup-local-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let small = dir.join("small.tar.gz");
+        std::fs::write(&small, [0x1f, 0x8b, 0x08]).unwrap();
+        assert!(super::looks_like_kiri_linux_tar(&small).is_err());
+        let bad = dir.join("bad.tar.gz");
+        std::fs::write(&bad, vec![0u8; 1_000_001]).unwrap();
+        assert!(super::looks_like_kiri_linux_tar(&bad).is_err());
+        let ok = dir.join("ok.tar.gz");
+        let mut buf = vec![0u8; 1_000_001];
+        buf[0] = 0x1f;
+        buf[1] = 0x8b;
+        std::fs::write(&ok, &buf).unwrap();
+        assert!(super::looks_like_kiri_linux_tar(&ok).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

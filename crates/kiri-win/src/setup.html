@@ -429,10 +429,15 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
     "Try again": "重试",
     "Use a local file…": "使用本地文件…",
     "I already have the installer…": "我已有安装包…",
+    "I already have Kiri Linux…": "我已有 Kiri Linux…",
+    "I already have Ubuntu…": "我已有 Ubuntu 镜像…",
     "Faster download…": "国内快速下载…",
     "Or download it in a browser, then choose the file here:": "也可在浏览器中下载，再在此处选择文件：",
     "GitHub is slow? Open the China mirror, download the MSI, then choose the file here:": "GitHub 较慢？可打开国内备选地址下载安装包，再点「我已有安装包」选择文件：",
     "Download failed? Open this link in a browser, then use a local file:": "下载失败？可在浏览器打开此链接，再用本地文件：",
+    "Nothing to download: it came inside Kiri. Or import a local kiri-linux.tar.gz.": "无需下载：它已随 Kiri 附带。也可导入本地的 kiri-linux.tar.gz。",
+    "that file is too small to be kiri-linux.tar.gz": "该文件太小，不像是 kiri-linux.tar.gz",
+    "that file is not a gzip archive (expected kiri-linux.tar.gz)": "该文件不是 gzip 压缩包（需要 kiri-linux.tar.gz）",
     "Quit": "退出",
     "Copy": "复制",
     "Copied": "已复制",
@@ -622,8 +627,15 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
     "Try again": "重試",
     "Use a local file…": "使用本機檔案…",
     "I already have the installer…": "我已有安裝套件…",
+    "I already have Kiri Linux…": "我已有 Kiri Linux…",
+    "I already have Ubuntu…": "我已有 Ubuntu 映像…",
+    "Faster download…": "國內快速下載…",
     "Or download it in a browser, then choose the file here:": "也可在瀏覽器中下載，再在此處選擇檔案：",
+    "GitHub is slow? Open the China mirror, download the MSI, then choose the file here:": "GitHub 較慢？可開啟國內備選地址下載安裝套件，再點「我已有安裝套件」選擇檔案：",
     "Download failed? Open this link in a browser, then use a local file:": "下載失敗？可在瀏覽器開啟此連結，再用本機檔案：",
+    "Nothing to download: it came inside Kiri. Or import a local kiri-linux.tar.gz.": "無需下載：它已隨 Kiri 附帶。也可匯入本機的 kiri-linux.tar.gz。",
+    "that file is too small to be kiri-linux.tar.gz": "該檔案太小，不像是 kiri-linux.tar.gz",
+    "that file is not a gzip archive (expected kiri-linux.tar.gz)": "該檔案不是 gzip 壓縮檔（需要 kiri-linux.tar.gz）",
     "Quit": "結束",
     "Copy": "複製",
     "Copied": "已複製",
@@ -2274,6 +2286,8 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
             '<button type="button" class="btn" data-act="browse-wsl"' + (ex && choice === 'ubuntu' ? ' disabled' : '') + '>' + tr('Browse…') + '</button></div></div>' +
           ERR +
           '<div class="foot"><p class="small">' + (ex ? tr('Ubuntu is already on this PC, so choosing it downloads nothing.') : (isNum(sz.ubuntu) ? tr("{size} is Ubuntu's download today.", { size: ubSize }) : '')) + tr(' * Estimates until measured on a clean PC.') + '</p>' +
+          '<button type="button" class="btn" data-cmd="setup-use-local" data-which="kiri">' + tr('I already have Kiri Linux…') + '</button>' +
+          (ex ? '' : '<button type="button" class="btn" data-cmd="setup-use-local" data-which="ubuntu">' + tr('I already have Ubuntu…') + '</button>') +
           '<button type="button" class="btn primary" data-act="choose" id="chooseBtn">' + tr('Set up with Kiri Linux') + '</button></div>' };
       }
 
@@ -2285,12 +2299,15 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
             '<section class="card" aria-label="' + esc(tr('Progress')) + '">' + PROG + TASKS + '</section>' +
             '<p class="note">' + tr('No Linux username is needed now: Kiri runs inside Ubuntu on its own. Ubuntu asks for one only the first time you open it yourself. * Estimate.') + '</p>' +
             ERR + (exu ? '' : dlHint(urls.ubuntu, tr('Or download it in a browser, then choose the file here:'))) +
-            '<div class="foot">' + (exu ? '' : '<button type="button" class="btn" data-cmd="setup-switch" data-value="kiri">' + tr('Use Kiri Linux instead') + '</button>') + CANCEL + '</div>' };
+            '<div class="foot">' +
+              (exu ? '' : '<button type="button" class="btn" data-cmd="setup-use-local" data-which="ubuntu">' + tr('Use a local file…') + '</button>') +
+              (exu ? '' : '<button type="button" class="btn" data-cmd="setup-switch" data-value="kiri">' + tr('Use Kiri Linux instead') + '</button>') +
+              CANCEL + '</div>' };
         }
         return { cls: '', html:
-          hero(ART.linuxKiri, tr('Step 2 of 5'), tr('Setting up Kiri Linux'), tr('Nothing to download: it came inside Kiri.')) +
+          hero(ART.linuxKiri, tr('Step 2 of 5'), tr('Setting up Kiri Linux'), tr('Nothing to download: it came inside Kiri. Or import a local kiri-linux.tar.gz.')) +
           '<section class="card" aria-label="' + esc(tr('Progress')) + '">' + PROG + TASKS + LOG(false) + '</section>' +
-          ERR + '<div class="foot">' + CANCEL + '</div>' };
+          ERR + '<div class="foot"><button type="button" class="btn" data-cmd="setup-use-local" data-which="kiri">' + tr('Use a local file…') + '</button>' + CANCEL + '</div>' };
 
       case 'engine': return { cls: '', html:
         hero(ART.engine, tr('Step 3 of 5'), tr("Starting Kiri's engine"), tr('The part that runs your containers, inside {linux}.', { linux: esc(linuxName(s.linux, true)) })) +
@@ -2464,8 +2481,10 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
   function updError(slot, err) {
     if (!slot) return;
     if (err == null || err === '') { if (slot.firstChild) slot.innerHTML = ''; delete slot.dataset.errKey; return; }
-    var local = S && (S.step === 'wsl' || (S.step === 'linux' && S.linux === 'ubuntu') || S.step === 'welcome');
-    var which = S && S.step === 'linux' ? 'ubuntu' : 'wsl';
+    var local = S && (S.step === 'wsl' || S.step === 'linux' || S.step === 'welcome' || S.step === 'choose');
+    var which = 'wsl';
+    if (S && S.step === 'linux') which = S.linux === 'ubuntu' ? 'ubuntu' : 'kiri';
+    else if (S && S.step === 'choose') which = 'kiri';
     var skipTest = S && S.step === 'engine';
     var key = (local ? which : '') + (skipTest ? '|skip' : '') + '|' + String(err);
     if (slot.dataset.errKey !== key) {
