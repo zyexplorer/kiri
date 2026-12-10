@@ -1918,6 +1918,8 @@
   "Storage location": "儲存位置",
   "{var} sets Kiri's storage location, so it can't be changed here.": "{var} 設定了 Kiri 的儲存位置，因此無法在此變更。",
   "Images, containers, and volumes live in this folder. External drives must use a native filesystem (APFS on macOS, ext4/xfs/btrfs on Linux, NTFS on Windows); FAT and exFAT drives aren't supported.": "映像檔、容器和磁碟區皆儲存在此資料夾中。外接硬碟必須使用原生檔案系統（macOS 為 APFS、Linux 為 ext4/xfs/btrfs、Windows 為 NTFS）；不支援 FAT 與 exFAT 硬碟。",
+  "On Windows, this folder holds Kiri's WSL virtual disk ({vhdx}): images, containers, and volumes. Use Move… or Change… to put it on another drive (NTFS). FAT and exFAT aren't supported.": "在 Windows 上，此資料夾存放 Kiri 的 WSL 虛擬磁碟（{vhdx}）：映像檔、容器和磁碟區。可用「遷移…」或「變更…」將其放到其他磁碟（須為 NTFS）。不支援 FAT 與 exFAT。",
+  "On Windows this moves Kiri's WSL virtual disk ({vhdx}). WSL shuts down (every distro, not only Kiri's), then Kiri starts again.": "在 Windows 上會遷移 Kiri 的 WSL 虛擬磁碟（{vhdx}）。將關閉 WSL（所有發行版，不僅是 Kiri 的），然後重新啟動 Kiri。",
   "Reset storage location to default?": "要將儲存位置重設為預設值嗎？",
   "Change storage location?": "要變更儲存位置嗎？",
   "Destination: {path} ({free} free).": "目標：{path}（可用 {free}）。",

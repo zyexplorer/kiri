@@ -5,9 +5,10 @@
 //! WSL restarts, which stops every WSL distro, not only Kiri's.
 //!
 //! Disk location is the WSL distro's `ext4.vhdx` folder (Lxss BasePath).
-//! Setup chooses it before `wsl --import`; Resources can move it later with
-//! `wsl --manage <distro> --move`, or reclaim host space by compacting the
-//! VHDX (fstrim + diskpart) after deleted images leave holes inside Linux.
+//! Setup chooses it before `wsl --import`; Settings → Storage can move it
+//! later with `wsl --manage <distro> --move` (and syncs `storage.json`), or
+//! reclaim host space by compacting the VHDX (fstrim + diskpart) after
+//! deleted images leave holes inside Linux.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -593,6 +594,8 @@ pub fn move_disk() {
             return;
         }
         crate::setup::set_wsl_root(&parent);
+        // Align Settings → Storage with the new BasePath (storage.json + marker).
+        crate::storage::sync_after_wsl_move(&dest);
         // Disk is already at dest. Starting the engine after --move can take
         // longer than a normal restart; never report that as a failed move.
         match restart_engine_after_move(&distro) {
@@ -602,6 +605,7 @@ pub fn move_disk() {
                 end_disk_op();
                 emit(notice("ok", &tr("Linux disk moved. Start the engine to run containers again.")));
                 emit(event().to_string());
+                crate::storage::emit_report();
             }
         }
     });

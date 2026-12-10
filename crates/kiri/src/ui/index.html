@@ -6469,6 +6469,25 @@ function renderStorageUnavailable() {
     </div></div></div>`;
 }
 
+/* Windows: where ext4.vhdx lives (Lxss BasePath / storage.json). Move… uses
+   wsl --manage --move; Change… above can also relocate the same folder. */
+function storageLinuxDiskRow(s, moving) {
+  if (!WIN) return "";
+  const diskPath = s.path || ui.res?.disk_path || "";
+  const diskSize = s.disk_host != null ? size(s.disk_host) : (typeof ui.res?.disk_bytes === "number" ? size(ui.res.disk_bytes) : "");
+  const movable = !!(diskPath && s.state !== "unavailable" && !s.env);
+  const diskMoving = !!(ui.res?.disk_moving || moving);
+  const vhdx = '<span class="mono">ext4.vhdx</span>';
+  const d = diskPath
+    ? tr("Images and containers live in the virtual disk at this path ({size}). Moving it shuts down every WSL distro, then restarts Kiri.", { size: diskSize || "—" })
+    : tr("The Linux virtual disk path is not available yet.");
+  const pathHtml = diskPath ? `<span class="mono st-path" title="${esc(diskPath)}">${esc(diskPath)}</span>` : "";
+  const ctl = movable
+    ? `<span class="st-acts"><button class="btn" data-movedisk${diskMoving ? " disabled" : ""}>${diskMoving ? tr("Moving…") : tr("Move…")}</button></span>`
+    : "";
+  return `<div class="pref st-pref"><span class="t">${tr("Linux disk")}</span><span class="d num">${d}${pathHtml ? `<br>${pathHtml}` : ""} · ${vhdx}</span>${ctl}</div>`;
+}
+
 function storageDiskRow(s, moving) {
   if (LINUX) {
     return `<div class="pref"><span class="t">${tr("VM disk space")}</span>
@@ -6597,9 +6616,12 @@ function storagePane() {
     ${progressBox}
     ${errBox}
     ${oldRow}
+    ${!unavail ? storageLinuxDiskRow(s, moving) : ""}
     ${!unavail ? storageDiskRow(s, moving) : ""}
     ${!unavail ? storagePruneRow(moving) : ""}
-    <p class="muted">${tr("Images, containers, and volumes live in this folder. External drives must use a native filesystem (APFS on macOS, ext4/xfs/btrfs on Linux, NTFS on Windows); FAT and exFAT drives aren't supported.")}</p>
+    <p class="muted">${WIN
+      ? tr("On Windows, this folder holds Kiri's WSL virtual disk ({vhdx}): images, containers, and volumes. Use Move… or Change… to put it on another drive (NTFS). FAT and exFAT aren't supported.", { vhdx: '<span class="mono">ext4.vhdx</span>' })
+      : tr("Images, containers, and volumes live in this folder. External drives must use a native filesystem (APFS on macOS, ext4/xfs/btrfs on Linux, NTFS on Windows); FAT and exFAT drives aren't supported.")}</p>
   </div>`;
 }
 
@@ -6613,6 +6635,9 @@ function storageConfirm(c) {
   const meta = !unavail && c.free != null ? `<p>${tr("Destination: {path} ({free} free).", { path: `<span class="mono st-path">${esc(c.path)}</span>`, free: size(c.free) })}</p>`
     : `<p>${tr("Destination: {path}.", { path: `<span class="mono st-path">${esc(c.path)}</span>` })}</p>`;
   const warn = c.replaces ? `<p>${tr("Existing Kiri data in this folder will be replaced.")}</p>` : "";
+  const winDisk = WIN && !c.reset
+    ? `<p>${tr("On Windows this moves Kiri's WSL virtual disk ({vhdx}). WSL shuts down (every distro, not only Kiri's), then Kiri starts again.", { vhdx: '<span class="mono">ext4.vhdx</span>' })}</p>`
+    : "";
   const modeHtml = showMode ? `<div class="st-opts" role="radiogroup" aria-label="${tr("Migration mode")}">
     <label class="st-opt"><input type="radio" name="st-mode" value="move" checked><b>${tr("Move existing images, containers, and volumes")}</b><small>${tr("Stops running containers, copies your data, and starts them again.")}</small></label>
     <label class="st-opt"><input type="radio" name="st-mode" value="fresh"><b>${tr("Start fresh")}</b><small>${tr("Starts empty in the new folder. Your old folder stays until you remove it.")}</small></label>
@@ -6620,7 +6645,7 @@ function storageConfirm(c) {
   const scrim = document.createElement("div");
   scrim.className = "scrim"; scrim.id = "st-dlg";
   scrim.innerHTML = `<div class="dialog alert" role="dialog" aria-modal="true" aria-labelledby="st-h">${alertIco(c.replaces ? "warn" : "info")}<h3 id="st-h">${title}</h3>
-    ${meta}${warn}${modeHtml}
+    ${meta}${winDisk}${warn}${modeHtml}
     <div class="row-end"><span></span><span><button class="btn" data-stcancel>${tr("Cancel")}</button> <button class="btn primary" data-stgo>${c.reset ? tr("Reset to default") : tr("Move data")}</button></span></div></div>`;
   document.body.append(scrim);
   const goBtn = scrim.querySelector("[data-stgo]");
@@ -15115,8 +15140,17 @@ $("content").addEventListener("click", (ev) => {
   else if (composeClick(t)) {}
   else if (projClick(t)) {}
   else if ((el = t("[data-group]"))) toggleGroup(el);
-  else if ((el = t("[data-stab]"))) { prefs.tab = el.dataset.stab; if (prefs.tab === "about") { send("about"); send("nativebuild"); } if (prefs.tab === "storage") send("storage"); if (prefs.tab === "network") { send("proxy"); send("dockersock"); send("vmnet"); } if (prefs.tab === "builds") { send("buildwith"); send("buildersettings"); send("nativebuild"); } if (prefs.tab === "appearance") send("shellpath"); if (prefs.tab === "registries") { send("logins"); send("registryconfig"); } if (prefs.tab === "diagnostics") diagOpen(); render(); }
+  else if ((el = t("[data-stab]"))) { prefs.tab = el.dataset.stab; if (prefs.tab === "about") { send("about"); send("nativebuild"); } if (prefs.tab === "storage") { send("storage"); if (WIN) send("resources"); } if (prefs.tab === "network") { send("proxy"); send("dockersock"); send("vmnet"); } if (prefs.tab === "builds") { send("buildwith"); send("buildersettings"); send("nativebuild"); } if (prefs.tab === "appearance") send("shellpath"); if (prefs.tab === "registries") { send("logins"); send("registryconfig"); } if (prefs.tab === "diagnostics") diagOpen(); render(); }
   else if (t("[data-stpick]")) { ui.stErr = ""; send("storagepick"); }
+  else if ((el = t("[data-movedisk]"))) {
+    confirmRemove(
+      tr("Move the Linux disk?"),
+      tr("WSL will shut down (every distro, not only Kiri's). Pick a folder; the virtual disk moves there, then Kiri starts again."),
+      tr("Move…"),
+      () => { el.disabled = true; el.textContent = tr("Moving…"); send("movedisk"); },
+      "primary"
+    );
+  }
   else if (t("[data-streclaim]")) {
     if (WIN) {
       confirmRemove(tr("Compact WSL disk?"), tr("Compacting {vhdx} returns unused space to Windows and briefly restarts Kiri's engine and running containers.", { vhdx: '<span class="mono">ext4.vhdx</span>' }), tr("Compact disk"), () => { ui.stReclaiming = true; ui.stReclaimed = null; startRestartOverlay("reclaim", tr("Compacting {vhdx} and restarting the engine…", { vhdx: '<span class="mono">ext4.vhdx</span>' }), tr("Restarting engine…")); send("storagereclaim"); render(); }, "primary");

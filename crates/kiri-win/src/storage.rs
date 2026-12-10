@@ -1,12 +1,15 @@
 //! Settings → Storage on Windows: where Kiri keeps its WSL 2 distro VHDX
-//! (`ext4.vhdx`), recorded in `%LOCALAPPDATA%\Kiri\storage.json` when changed
-//! from the default `%LOCALAPPDATA%\Kiri\wsl\<distro>`.
+//! (`ext4.vhdx`). Path resolution prefers `storage.json`, then the live Lxss
+//! BasePath (setup / `wsl --import` on another drive), then the default
+//! `%LOCALAPPDATA%\Kiri\wsl\<distro>`. A change is recorded in `storage.json`.
 //!
-//! Users who never change storage have no `storage.json` and zero behavior
-//! change. When a custom path is configured, it must hold `.kiri-storage`:
-//! if an external drive letter is unplugged or offline, Kiri refuses to
-//! wipe or re-create an empty distro, surfaces `state: "unavailable"` in
-//! Settings → Storage, and offers Retry, Change…, or Reset to default.
+//! Users who never change storage and whose distro still lives under AppData
+//! have no `storage.json` and zero behavior change. When a custom path is
+//! configured, it must hold `.kiri-storage`: if an external drive letter is
+//! unplugged or offline, Kiri refuses to wipe or re-create an empty distro,
+//! surfaces `state: "unavailable"` in Settings → Storage, and offers Retry,
+//! Change…, or Reset to default. Move… on the same page runs
+//! `wsl --manage --move` and keeps setup's `wslRoot` in sync.
 //!
 //! Moving the distro tries native `wsl.exe --manage <distro> --move <dir>`
 //! first (Windows 11 / modern WSL 2), falling back to `wsl.exe --export`
@@ -500,12 +503,62 @@ mod imp {
         format!("Kiri's data folder {} isn't available: connect its drive, or choose Settings → Storage → Reset to default", missing.display())
     }
 
+    /// Where the live `ext4.vhdx` actually is: `storage.json` when set, else the
+    /// Lxss BasePath from setup/`wsl --import` (often another drive), else the
+    /// AppData default. Keeps Settings → Storage, Compact, and Move on the
+    /// same folder as Resources used to show.
+    fn live_root() -> PathBuf {
+        let default = default_root();
+        let lxss = crate::setup::distro_base_path(&distro_name());
+        if let Some(c) = read() {
+            let has_disk = c.path.join("ext4.vhdx").is_file() || has_marker(&c.path);
+            if has_disk || unavailable_for(Some(&c), &default).is_some() {
+                return c.path;
+            }
+            // Stale storage.json without a disk: prefer Lxss when it has the VHDX.
+            if let Some(base) = &lxss
+                && base.join("ext4.vhdx").is_file()
+            {
+                return base.clone();
+            }
+            return c.path;
+        }
+        if let Some(base) = lxss {
+            if base.join("ext4.vhdx").is_file() || base.is_dir() {
+                return base;
+            }
+        }
+        default
+    }
+
     fn current_root() -> PathBuf {
-        read().map(|c| c.path).unwrap_or_else(default_root)
+        live_root()
     }
 
     pub fn current_vhdx() -> PathBuf {
         current_root().join("ext4.vhdx")
+    }
+
+    /// After `wsl --manage --move` (Resources/Storage Move…), keep
+    /// `storage.json`, the setup `wslRoot`, and the Storage UI aligned.
+    pub fn sync_after_wsl_move(dest: &Path) {
+        let default = default_root();
+        let _ = write_marker(dest);
+        if same_path(dest, &default) {
+            let _ = clear_at(&config_path());
+        } else {
+            let _ = write_at(
+                &config_path(),
+                &Choice {
+                    path: dest.to_path_buf(),
+                    previous: None,
+                },
+            );
+        }
+        if let Some(parent) = dest.parent() {
+            crate::setup::set_wsl_root(parent);
+        }
+        emit_report();
     }
 
     fn dir_size(dir: &Path) -> u64 {
@@ -575,7 +628,7 @@ mod imp {
         let choice = read();
         let missing = unavailable_for(choice.as_ref(), &default);
         let is_missing = missing.is_some();
-        let root = missing.unwrap_or_else(|| choice.as_ref().map(|c| c.path.clone()).unwrap_or_else(|| default.clone()));
+        let root = missing.unwrap_or_else(live_root);
         let custom = !same_path(&root, &default);
         let old = choice.and_then(|c| c.previous).filter(|p| !same_path(p, &root) && p.is_dir());
         let active = GATE.is_active();
@@ -766,8 +819,13 @@ mod imp {
                     m.error = None;
                 }
                 GATE.finish_move();
+                if let Some(parent) = target.parent() {
+                    crate::setup::set_wsl_root(parent);
+                }
                 emit(notice("ok", &trf("Kiri's data moved to {path}", &[("path", &target.display().to_string())])));
                 emit_report();
+                // Refresh Resources so disk_path matches the new BasePath.
+                crate::wslconfig::resources(None);
                 send(Cmd::Refresh);
             }
             Err(e) => {
