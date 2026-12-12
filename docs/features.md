@@ -174,7 +174,9 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   container, ready in ~20 s, as the `kiri` kubectl context
 - **Linux machines**: `kiri machine create dev --distro ubuntu` and
   `kiri machine shell dev` — your user, sudo, and `/Users` at the same path;
-  `docker container prune` and `docker system prune` leave a stopped machine
+  with `--image`, an image user that already has your uid and a home of its
+  own outside `/Users` keeps its name and home (a machine brought over from
+  OrbStack); `docker container prune` and `docker system prune` leave a stopped machine
   alone (`kiri machine delete` removes it)
 - **The app**: `cargo xtask app` builds `Kiri.app` with the `docker` CLI,
   Compose and buildx inside; opening it runs `kiri setup` (docker context,
@@ -183,7 +185,10 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   installed, leaving other engines' plugins untouched and removing any earlier
   Kiri entry from `cliPluginsExtraDirs`; `kiri setup --uninstall` removes
   Kiri's plugin links) and the window; `kiri update` installs new
-  releases after checking their SHA-256 and signature
+  releases after checking their SHA-256 and signature. After 14 days without
+  the window on screen (macOS and Windows), the automatic check downloads a
+  newer release by itself behind a whole-window "update first" screen and
+  asks before it restarts (Settings › About or `kiri update --when-away off`)
 - **Linux hosts**: the same `kiri` with no VM — the agent runs on the host's
   kernel (`cargo xtask linux`, `contrib/linux/kiri.service`); arm64 and
   x86-64; `tests/linux-host.sh` checks it. Packaged as `.deb` and `.rpm`
@@ -273,8 +278,8 @@ To trust a private certificate authority at a Kiri Share edge only, set `KIRI_SH
   `docker exporter does not currently support exporting manifest lists`:
   Kiri's builder loads one platform into Kiri per build. Build each
   platform with its own `--platform`, or write all of them to an OCI
-  archive with `-o type=oci,dest=image.tar` (Kiri's `docker load` does not
-  read OCI archives).
+  archive with `-o type=oci,dest=image.tar` and load it with
+  `docker load -i image.tar`; Kiri reads OCI image-layout archives.
 
 - **A build that cannot reach a registry says `not found`.** When BuildKit
   cannot reach the registry (for example, no DNS in the builder), a base

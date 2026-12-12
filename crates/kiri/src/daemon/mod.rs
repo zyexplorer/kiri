@@ -16,6 +16,11 @@ mod buildports;
 mod buildssh;
 mod caller;
 mod daemon_cfg;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod cgroups;
+pub(crate) mod cni;
+mod containerd;
+pub(crate) mod cri;
 mod daemon_json;
 
 /// Hub mirrors from `daemon.json` (with personal defaults when the key is absent).
@@ -32,7 +37,11 @@ pub mod tls;
 pub mod proxy;
 pub(crate) mod domains;
 pub(crate) mod engine;
+mod events;
+mod filter;
 mod filters;
+mod gc;
+mod ingest;
 mod grpc;
 mod health;
 mod hostetc;
@@ -41,22 +50,32 @@ mod hostetc;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod hostroots;
 mod hostopts;
+pub(crate) mod keeperlink;
+pub(crate) mod keepers;
+mod spec;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod localtime;
 pub(crate) mod mirror;
-mod http;
+pub(crate) mod http;
 mod logfile;
+mod manifests;
+mod meta;
 mod names;
+pub mod pipedial;
 mod nativebuild;
+#[cfg(target_os = "linux")]
+pub(crate) mod netns;
 mod network;
 #[cfg(target_os = "macos")]
 pub(crate) mod nfs;
 mod ops;
+pub mod peer;
 pub(crate) mod ports;
 mod pulls;
 pub(crate) mod rofs;
 mod seccomp;
 mod seccomp_names;
+mod selinux;
 mod storage;
 pub mod time;
 mod top;
@@ -211,6 +230,25 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     // SAFETY: geteuid cannot fail.
     #[cfg(target_os = "linux")]
     ensure_linux_root(unsafe { libc::geteuid() })?;
+    // A cri.toml it cannot read, or a node's unit with controllers in its
+    // own cgroup: exit 78, which node.conf keeps systemd from retrying.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = crate::node::check_at_start() {
+        diag::error!("engine did not start", error = &e);
+        std::process::exit(crate::node::EX_CONFIG);
+    }
+    // Piece 3v-1 (design.md K11): in node mode, refuse to start against any
+    // live keeper speaking a different KEEPER_PROTOCOL (exit 78 so systemd
+    // RestartPreventExitStatus=78 stops retry loops).
+    #[cfg(target_os = "linux")]
+    if crate::node::node_mode()
+        && let Err(mismatch) = keepers::check_all_protocols(&keepers::default_root())
+    {
+        let msg = mismatch.to_string();
+        eprintln!("kiri: {msg}");
+        diag::error!("keeper protocol mismatch", error = &msg);
+        std::process::exit(crate::node::EX_CONFIG);
+    }
     let t0 = Instant::now();
     raise_open_files();
     // SIGINT/SIGTERM shut down cleanly: power the guest off, remove the socket.
@@ -361,6 +399,8 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     // the very first sync.
     #[cfg(target_os = "linux")]
     apparmor::init(&state_dir()?);
+    #[cfg(target_os = "linux")]
+    selinux::init();
     mirror::init_listener();
     let engine = engine::Engine::boot(store)
         .map_err(|e| enrich_rofs(e, Some(&root)))
@@ -393,11 +433,43 @@ pub fn run(_args: &[String]) -> io::Result<()> {
         hostroots::load();
         let _ = kiri_image::roots::trusted();
     });
+    // containerd's API and the CRI, on a socket beside docker.sock. The
+    // Docker API does not depend on it: if it cannot start, say so and go on.
+    #[cfg(target_os = "linux")]
+    if crate::node::node_mode()
+        && let Err(e) = crate::guest::pin_agent_binary()
+    {
+        diag::warn!("pinning kiri-init descriptor", error = e);
+    }
+    let ctrd_socket = match containerd::start(engine.clone()) {
+        Ok(path) => {
+            diag::info!("containerd API", socket = format!("unix://{}", path.display()));
+            Some(path)
+        }
+        Err(e) => {
+            diag::warn!("containerd API off", error = e);
+            None
+        }
+    };
+    // One collector for Docker's images and containerd's namespaces: a
+    // blob a namespace holds outlives Docker's removal of its image.
+    engine.store.set_keeper(gc::keeper(&engine));
+    gc::start(engine.clone());
+    // Images pulled before manifests were kept get theirs in the background.
+    manifests::start(engine.clone());
     // The managed BuildKit stops itself when builds have been idle a while.
     builder::watch(engine.clone());
     // What builds of an engine that stopped mid-build left (spools, staged
     // binds, downloads), before anything else is built.
     nativebuild::sweep_at_start();
+    // Sweep orphaned host blobs (e.g. from a crash during rmi) in the background
+    // so `engine ready` is never delayed.
+    {
+        let prune_engine = engine.clone();
+        let _ = std::thread::Builder::new().name("kiri-blob-prune".into()).spawn(move || {
+            let _ = prune_engine.prune_blobs();
+        });
+    }
     // A Kubernetes node the engine restarted gets its kubectl context.
     crate::k8s::sync_at_start();
     // Kiri Dev leaves *.kiri.local and ports 80 and 443 to the installed
@@ -474,6 +546,16 @@ pub fn run(_args: &[String]) -> io::Result<()> {
             ws.remove_socket_files();
         }
         crate::forge_mgr::shutdown_worker();
+        if let Some(s) = &ctrd_socket {
+            let _ = std::fs::remove_file(s);
+        }
+        #[cfg(target_os = "linux")]
+        if crate::node::node_mode() {
+            on_signal.detach();
+        } else {
+            on_signal.shutdown();
+        }
+        #[cfg(not(target_os = "linux"))]
         on_signal.shutdown();
         // Give the guest a moment to power off before the VM is released.
         std::thread::sleep(std::time::Duration::from_millis(50));

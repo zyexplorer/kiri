@@ -54,7 +54,8 @@ pub fn write_atomic(file: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = file.with_extension(format!("tmp-{}", std::process::id()));
+    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = PathBuf::from(format!("{}.tmp-{}-{seq}", file.display(), std::process::id()));
     let write_res = (|| -> io::Result<()> {
         let mut f = fs::File::create(&tmp)?;
         io::Write::write_all(&mut f, bytes)?;
@@ -64,8 +65,11 @@ pub fn write_atomic(file: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    // On Windows fs::rename fails if the destination exists; remove and rename
-    // only after the temp file is flushed, keeping the window minimal.
+    #[cfg(windows)]
+    if fs::rename(&tmp, file).is_ok() {
+        return Ok(());
+    }
+    // Fallback on Windows when replacing an existing file requires explicit unlink.
     #[cfg(windows)]
     if file.exists() {
         let _ = fs::remove_file(file);
@@ -186,6 +190,11 @@ pub fn headroom(bytes: u64) -> u64 {
 /// allocated ext4 metadata aren't repeatedly advertised as reclaimable space.
 pub const VHDX_OVERHEAD_FILE: &str = "vhdx-overhead";
 
+/// Persisted guest filesystem `(in_use, capacity)` cache (`%LOCALAPPDATA%\Kiri\vhdx-usage`),
+/// updated whenever live `wsl_disk_usage()` succeeds so stopped engines still
+/// report accurate `disk_in_use`, `disk_limit`, and `reclaimable` space.
+pub const VHDX_USAGE_FILE: &str = "vhdx-usage";
+
 /// Reclaimable bytes below 64 MiB are reported as 0 to avoid prompting
 /// pointless VHDX compaction over filesystem slack.
 pub const RECLAIM_THRESHOLD: u64 = 64 << 20;
@@ -217,11 +226,26 @@ pub fn read_vhdx_overhead(root: &Path) -> Option<u64> {
 }
 
 pub fn write_vhdx_overhead(root: &Path, bytes: u64) {
-    let path = root.join(VHDX_OVERHEAD_FILE);
-    let tmp = root.join("vhdx-overhead.tmp");
-    if fs::write(&tmp, format!("{bytes}\n")).is_ok() {
-        let _ = fs::rename(&tmp, &path);
+    let _ = write_atomic(&root.join(VHDX_OVERHEAD_FILE), format!("{bytes}\n").as_bytes());
+}
+
+pub fn read_vhdx_usage(dir: &Path) -> Option<(u64, u64)> {
+    let text = fs::read_to_string(dir.join(VHDX_USAGE_FILE)).ok()?;
+    let mut parts = text.split_whitespace();
+    let in_use = parts.next()?.parse::<u64>().ok()?;
+    let capacity = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
     }
+    Some((in_use, capacity))
+}
+
+pub fn write_vhdx_usage(dir: &Path, in_use: u64, capacity: u64) -> io::Result<()> {
+    write_atomic(&dir.join(VHDX_USAGE_FILE), format!("{in_use} {capacity}\n").as_bytes())
+}
+
+pub fn clear_vhdx_usage(dir: &Path) {
+    let _ = clear_at(&dir.join(VHDX_USAGE_FILE));
 }
 
 /// Reclaimable bytes from host `ext4.vhdx` allocated size vs in-use bytes
@@ -229,6 +253,317 @@ pub fn write_vhdx_overhead(root: &Path, bytes: u64) {
 pub fn reclaimable_bytes(disk_host: Option<u64>, disk_in_use: Option<u64>) -> Option<u64> {
     let diff = disk_host?.saturating_sub(disk_in_use?);
     Some(if diff > RECLAIM_THRESHOLD { diff } else { 0 })
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DiskMetrics {
+    pub disk_host: Option<u64>,
+    pub disk_in_use: Option<u64>,
+    pub disk_limit: Option<u64>,
+    pub reclaimable: Option<u64>,
+    pub vhdx_sparse: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(crate) struct MovingProgress {
+    pub to: PathBuf,
+    pub phase: String,
+    pub done: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StorageReport {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub path: PathBuf,
+    pub default: PathBuf,
+    pub custom: bool,
+    pub env: bool,
+    pub state: String,
+    pub used: Option<u64>,
+    pub free: Option<u64>,
+    pub fs: Option<String>,
+    pub disk_host: Option<u64>,
+    pub disk_in_use: Option<u64>,
+    pub disk_limit: Option<u64>,
+    pub reclaimable: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vhdx_sparse: bool,
+    pub moving: Option<MovingProgress>,
+    pub error: Option<String>,
+    pub old: Option<PathBuf>,
+}
+
+pub(crate) struct ReportInput {
+    pub path: PathBuf,
+    pub default: PathBuf,
+    pub custom: bool,
+    pub state: &'static str,
+    pub used: Option<u64>,
+    pub free: Option<u64>,
+    pub fs: Option<String>,
+    pub metrics: DiskMetrics,
+    pub moving: Option<MovingProgress>,
+    pub error: Option<String>,
+    pub old: Option<PathBuf>,
+}
+
+pub(crate) fn compute_disk_metrics(
+    root: &Path,
+    usage_dir: &Path,
+    disk_host: Option<u64>,
+    vhdx_sparse: bool,
+    live_usage: (Option<u64>, Option<u64>),
+) -> DiskMetrics {
+    let cached = if disk_host.is_some() {
+        read_vhdx_usage(usage_dir)
+    } else {
+        None
+    };
+    let raw_in_use = live_usage.0.or_else(|| cached.map(|(u, _)| u));
+    let disk_limit = live_usage.1.or_else(|| cached.map(|(_, c)| c));
+    let recorded = read_vhdx_overhead(root);
+    let (disk_in_use, clamped) = effective_vhdx_in_use(disk_host, raw_in_use, recorded);
+    if live_usage.0.is_some()
+        && let Some(updated) = clamped
+    {
+        write_vhdx_overhead(root, updated);
+    }
+    let reclaimable = reclaimable_bytes(disk_host, disk_in_use);
+    DiskMetrics {
+        disk_host,
+        disk_in_use,
+        disk_limit,
+        reclaimable,
+        vhdx_sparse,
+    }
+}
+
+pub(crate) fn build_report(input: ReportInput) -> serde_json::Value {
+    let report = StorageReport {
+        kind: "storage".to_owned(),
+        path: input.path,
+        default: input.default,
+        custom: input.custom,
+        env: false,
+        state: input.state.to_owned(),
+        used: input.used,
+        free: input.free,
+        fs: input.fs,
+        disk_host: input.metrics.disk_host,
+        disk_in_use: input.metrics.disk_in_use,
+        disk_limit: input.metrics.disk_limit,
+        reclaimable: input.metrics.reclaimable,
+        vhdx_sparse: input.metrics.vhdx_sparse,
+        moving: input.moving,
+        error: input.error,
+        old: input.old,
+    };
+    serde_json::to_value(report).expect("StorageReport serializes cleanly")
+}
+
+/// Whether offline VHDX compaction (`Optimize-VHD` / `diskpart`) should run
+/// after guest `fstrim`. Sparse VHDX files must never invoke `compact_vhdx`
+/// (which fails on sparse VHDX files and would needlessly trigger UAC).
+pub(crate) fn should_compact_vhdx(
+    vhdx_sparse: bool,
+    before: u64,
+    mid: u64,
+    effective_in_use: Option<u64>,
+) -> bool {
+    if vhdx_sparse {
+        return false;
+    }
+    match reclaimable_bytes(Some(mid), effective_in_use) {
+        Some(reclaimable) => reclaimable > 0,
+        None => mid >= before,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ReclaimOutcome {
+    pub before: u64,
+    pub after: u64,
+    pub reclaimed: u64,
+    pub in_use: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reclaim_with(
+    vhdx_dir: Option<&Path>,
+    usage_dir: &Path,
+    vhdx_exists: bool,
+    vhdx_sparse: bool,
+    mut allocated: impl FnMut() -> Option<u64>,
+    mut live_usage: impl FnMut() -> (Option<u64>, Option<u64>),
+    guest_fstrim: impl FnOnce(),
+    compact_offline: impl FnOnce() -> Option<String>,
+) -> ReclaimOutcome {
+    let before = allocated().unwrap_or(0);
+    guest_fstrim();
+    let mid = allocated().unwrap_or(before);
+    let (live_before, _) = live_usage();
+    let cached_before = read_vhdx_usage(usage_dir).map(|(u, _)| u);
+    let raw_before = live_before.or(cached_before);
+    let recorded_before = vhdx_dir.and_then(read_vhdx_overhead);
+    let (eff_before, _) = effective_vhdx_in_use(Some(mid), raw_before, recorded_before);
+    let did_compact = vhdx_exists && should_compact_vhdx(vhdx_sparse, before, mid, eff_before);
+    let compact_err = if did_compact {
+        compact_offline()
+    } else {
+        None
+    };
+    let after = allocated().unwrap_or(mid);
+    let reclaimed = before.saturating_sub(after);
+    let (live_after, _) = live_usage();
+    if vhdx_exists
+        && (vhdx_sparse || did_compact)
+        && compact_err.is_none()
+        && let (Some(raw), Some(root)) = (live_after, vhdx_dir)
+    {
+        write_vhdx_overhead(root, after.saturating_sub(raw));
+    }
+    let raw_in_use = live_after.or_else(|| read_vhdx_usage(usage_dir).map(|(u, _)| u));
+    let recorded = vhdx_dir.and_then(read_vhdx_overhead);
+    let (in_use, _) = effective_vhdx_in_use(Some(after), raw_in_use, recorded);
+    ReclaimOutcome {
+        before,
+        after,
+        reclaimed,
+        in_use,
+        error: compact_err.filter(|_| reclaimed == 0),
+    }
+}
+
+/// Message surfaced when the user declines Windows' UAC elevation prompt (or
+/// elevation cannot be acquired) while compacting `ext4.vhdx`.
+pub(crate) const UAC_COMPACT_REQUIRED: &str = "Administrator approval is required to compact ext4.vhdx";
+
+/// Poll budget (24 * 250 ms = 6 s) after `wsl --terminate <distro>` before
+/// escalating to `wsl --shutdown`.
+pub(crate) const VHDX_TERMINATE_WAIT_POLLS: usize = 24;
+
+/// Additional poll budget (16 * 250 ms = 4 s) after `wsl --shutdown`.
+pub(crate) const VHDX_SHUTDOWN_WAIT_POLLS: usize = 16;
+
+/// Delay between exclusive-open probes while waiting for `vmwp.exe` to release `ext4.vhdx`.
+pub(crate) const VHDX_LOCK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Builds the `diskpart.exe /s` script that compacts an offline `ext4.vhdx`.
+pub(crate) fn diskpart_compact_script(vhdx: &Path) -> io::Result<String> {
+    let s = vhdx.to_string_lossy();
+    if s.is_empty() || s.contains(['"', '\r', '\n', '\0']) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid VHDX path: {}", vhdx.display())));
+    }
+    Ok(format!(
+        "select vdisk file=\"{s}\"\r\nattach vdisk readonly\r\ncompact vdisk\r\ndetach vdisk\r\n"
+    ))
+}
+
+/// Builds a best-effort `diskpart.exe /s` script to detach a VHDX if an earlier
+/// `compact vdisk` aborted after `attach vdisk readonly`.
+pub(crate) fn diskpart_detach_script(vhdx: &Path) -> io::Result<String> {
+    let s = vhdx.to_string_lossy();
+    if s.is_empty() || s.contains(['"', '\r', '\n', '\0']) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid VHDX path: {}", vhdx.display())));
+    }
+    Ok(format!("select vdisk file=\"{s}\"\r\ndetach vdisk\r\n"))
+}
+
+/// Whether `raw` is Win32 `ERROR_CANCELLED` (`1223`), returned by `ShellExecuteExW("runas")`
+/// when the user declines the UAC prompt.
+pub(crate) fn is_uac_cancelled_os_error(raw: Option<i32>) -> bool {
+    matches!(raw, Some(1223))
+}
+
+/// Extracts the actionable error line from UTF-8 compaction error output,
+/// stripping DiskPart's banner and earlier step success lines.
+pub(crate) fn extract_compact_error(raw: &str, exit_code: u32) -> String {
+    let cleaned = raw.trim_start_matches('\u{feff}');
+    let all: Vec<&str> = cleaned.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut start = 0usize;
+    if all.first().is_some_and(|l| l.to_ascii_lowercase().starts_with("microsoft diskpart")) {
+        start = 1;
+        if all.get(start).is_some_and(|l| l.to_ascii_lowercase().contains("microsoft")) {
+            start += 1;
+            if all.get(start).is_some_and(|l| l.contains(':') || l.contains('：')) {
+                start += 1;
+            }
+        }
+    }
+    let body: Vec<&str> = all[start..]
+        .iter()
+        .copied()
+        .filter(|l| !l.to_ascii_lowercase().starts_with("leaving diskpart"))
+        .collect();
+    for (idx, line) in body.iter().enumerate() {
+        let lower = line.to_ascii_lowercase();
+        let looks_header_colon = line.ends_with(':') || line.ends_with('：');
+        let looks_error_word = lower.contains("error")
+            || lower.contains("fehler")
+            || lower.contains("erreur")
+            || lower.contains("errore")
+            || lower.contains("failed");
+        if looks_header_colon {
+            if let Some(next) = body.get(idx + 1) {
+                return format!("{line} {next}");
+            }
+            return (*line).to_owned();
+        }
+        if looks_error_word {
+            return (*line).to_owned();
+        }
+    }
+    if let Some(last) = body.iter().rev().find(|l| {
+        let is_pct = l.chars().next().is_some_and(|c| c.is_ascii_digit()) && l.contains('0');
+        !is_pct
+    }) {
+        return (**last).to_owned();
+    }
+    format!("diskpart compact failed (exit code {exit_code})")
+}
+
+/// Maps process start / exit outcomes from elevated compaction into a clean `io::Result<()>`.
+pub(crate) fn classify_compact_result(res: io::Result<u32>, err_text: &str) -> io::Result<()> {
+    match res {
+        Ok(0) => Ok(()),
+        Ok(1223) => Err(io::Error::new(io::ErrorKind::PermissionDenied, UAC_COMPACT_REQUIRED)),
+        Err(e) if is_uac_cancelled_os_error(e.raw_os_error()) || e.raw_os_error() == Some(740) => {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, UAC_COMPACT_REQUIRED))
+        }
+        Ok(code) => Err(io::Error::other(extract_compact_error(err_text, code))),
+        Err(e) => Err(e),
+    }
+}
+
+/// Polls until `ext4.vhdx` is openable with exclusive read+write access after
+/// `wsl --terminate`, running `shutdown_wsl` (`wsl --shutdown`) only if the VHDX
+/// remains locked by `vmwp.exe` across the initial poll window.
+pub(crate) fn wait_for_vhdx_unlock(
+    mut is_unlocked: impl FnMut() -> bool,
+    mut sleep: impl FnMut(std::time::Duration),
+    shutdown_wsl: impl FnOnce(),
+) -> bool {
+    for i in 0..=VHDX_TERMINATE_WAIT_POLLS {
+        if is_unlocked() {
+            return true;
+        }
+        if i < VHDX_TERMINATE_WAIT_POLLS {
+            sleep(VHDX_LOCK_POLL_INTERVAL);
+        }
+    }
+    shutdown_wsl();
+    for i in 0..=VHDX_SHUTDOWN_WAIT_POLLS {
+        if is_unlocked() {
+            return true;
+        }
+        if i < VHDX_SHUTDOWN_WAIT_POLLS {
+            sleep(VHDX_LOCK_POLL_INTERVAL);
+        }
+    }
+    false
 }
 
 fn format_gb(bytes: u64) -> String {
@@ -463,6 +798,19 @@ mod imp {
         Some(((high as u64) << 32) | (low as u64))
     }
 
+    pub(super) fn is_vhdx_sparse(path: &Path) -> bool {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_SPARSE_FILE, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+        };
+        if !path.is_file() {
+            return false;
+        }
+        let w = wide(path);
+        // SAFETY: `w` is NUL-terminated UTF-16.
+        let attrs = unsafe { GetFileAttributesW(w.as_ptr()) };
+        attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_SPARSE_FILE) != 0
+    }
+
     fn wsl_disk_usage() -> (Option<u64>, Option<u64>) {
         if !crate::client::alive_quick() {
             return (None, None);
@@ -470,7 +818,14 @@ mod imp {
         let Ok(v) = crate::client::get_quick("/kiri/storage") else {
             return (None, None);
         };
-        (v["fs_in_use"].as_u64(), v["fs_capacity"].as_u64())
+        let usage = (v["fs_in_use"].as_u64(), v["fs_capacity"].as_u64());
+        if let (Some(in_use), Some(capacity)) = usage {
+            let dir = crate::setup::dir();
+            if read_vhdx_usage(&dir) != Some((in_use, capacity)) {
+                let _ = write_vhdx_usage(&dir, in_use, capacity);
+            }
+        }
+        usage
     }
 
     fn config_path() -> PathBuf {
@@ -581,36 +936,33 @@ mod imp {
         let active = GATE.is_active();
         let m = state();
         let near = root.ancestors().find(|p| p.is_dir());
-        let (disk_host, disk_in_use, disk_limit, reclaimable) = if !is_missing && !active {
-            let host = vhdx_allocated(&root.join("ext4.vhdx"));
-            let (raw_in_use, limit) = wsl_disk_usage();
-            let recorded = read_vhdx_overhead(&root);
-            let (in_use, clamped) = effective_vhdx_in_use(host, raw_in_use, recorded);
-            if let Some(updated) = clamped {
-                write_vhdx_overhead(&root, updated);
-            }
-            let rec = reclaimable_bytes(host, in_use);
-            (host, in_use, limit, rec)
+        let metrics = if !is_missing && !active {
+            let vhdx = root.join("ext4.vhdx");
+            let host = vhdx_allocated(&vhdx);
+            let sparse = is_vhdx_sparse(&vhdx);
+            let live = wsl_disk_usage();
+            compute_disk_metrics(&root, &crate::setup::dir(), host, sparse, live)
         } else {
-            (None, None, None, None)
+            DiskMetrics::default()
         };
-        json!({
-            "type": "storage",
-            "path": root,
-            "default": default,
-            "custom": custom,
-            "env": false,
-            "state": if is_missing { "unavailable" } else if active { "moving" } else { "ok" },
-            "used": (!is_missing && !active).then(|| dir_size(&root)),
-            "free": if is_missing { None } else { near.and_then(|p| free_space(p).ok()) },
-            "fs": if is_missing { None } else { near.and_then(|p| fs_name(p).ok()) },
-            "disk_host": disk_host,
-            "disk_in_use": disk_in_use,
-            "disk_limit": disk_limit,
-            "reclaimable": reclaimable,
-            "moving": m.to.as_ref().filter(|_| active).map(|to| json!({"to": to, "phase": m.phase, "done": m.done, "total": m.total})),
-            "error": m.error,
-            "old": old,
+        let moving = m.to.as_ref().filter(|_| active).map(|to| MovingProgress {
+            to: to.clone(),
+            phase: m.phase.to_owned(),
+            done: m.done,
+            total: m.total,
+        });
+        build_report(ReportInput {
+            path: root.clone(),
+            default,
+            custom,
+            state: if is_missing { "unavailable" } else if active { "moving" } else { "ok" },
+            used: (!is_missing && !active).then(|| dir_size(&root)),
+            free: if is_missing { None } else { near.and_then(|p| free_space(p).ok()) },
+            fs: if is_missing { None } else { near.and_then(|p| fs_name(p).ok()) },
+            metrics,
+            moving,
+            error: m.error.clone(),
+            old,
         })
     }
 
@@ -735,6 +1087,9 @@ mod imp {
 
             set_phase("switching", 0, 0);
             write_marker(&target)?;
+            if is_unavail || fresh {
+                clear_vhdx_usage(&crate::setup::dir());
+            }
             if same_path(&target, &default) {
                 clear_at(&config_path())?;
             } else {
@@ -916,48 +1271,457 @@ mod imp {
         });
     }
 
-    fn compact_vhdx(vhdx: &Path) -> io::Result<()> {
-        // First try Hyper-V's Optimize-VHD via PowerShell if installed.
-        let escaped = vhdx.to_string_lossy().replace('\'', "''");
-        let ps = crate::win::tool("powershell.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!("Optimize-VHD -Path '{escaped}' -Mode Full"),
-            ])
-            .output();
-        if ps.as_ref().is_ok_and(|o| o.status.success()) {
-            return Ok(());
+    pub(super) fn vhdx_exclusively_unlocked(vhdx: &Path) -> bool {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(vhdx)
+            .is_ok()
+    }
+
+    fn try_oem_encode_cp(cp: u32, s: &str) -> Option<Vec<u8>> {
+        use windows_sys::Win32::Globalization::WideCharToMultiByte;
+        if s.is_empty() {
+            return Some(Vec::new());
         }
-        // Fallback: diskpart compact vdisk on an offline VHDX.
-        let script = std::env::temp_dir().join(format!("kiri-compact-{}.txt", std::process::id()));
-        let vhdx_str = vhdx.to_string_lossy().replace('"', "");
-        let content = format!(
-            "select vdisk file=\"{vhdx_str}\"\r\nattach vdisk readonly\r\ncompact vdisk\r\ndetach vdisk\r\n"
-        );
-        fs::write(&script, content.as_bytes())?;
-        let res = crate::win::tool("diskpart.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .arg("/s")
-            .arg(&script)
-            .output();
-        let _ = fs::remove_file(&script);
-        match res {
-            Ok(o) if o.status.success() => Ok(()),
-            Ok(o) => {
-                let text = crate::setup::wsl_output(&o.stdout, &o.stderr);
-                let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("diskpart compact failed");
-                Err(io::Error::other(line.to_owned()))
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        // SAFETY: `wide` is valid UTF-16; the first call queries the required byte length.
+        unsafe {
+            let len = WideCharToMultiByte(cp, 0, wide.as_ptr(), wide.len() as i32, std::ptr::null_mut(), 0, std::ptr::null(), std::ptr::null_mut());
+            if len <= 0 {
+                return None;
             }
-            Err(e) => Err(e),
+            let mut out = vec![0u8; len as usize];
+            let written = WideCharToMultiByte(cp, 0, wide.as_ptr(), wide.len() as i32, out.as_mut_ptr(), len, std::ptr::null(), std::ptr::null_mut());
+            if written <= 0 {
+                return None;
+            }
+            out.truncate(written as usize);
+            Some(out)
         }
     }
 
-    /// Reclaims unused space in Kiri's WSL 2 `ext4.vhdx` via `fstrim` + sparse
-    /// mode or offline VHDX compact, restarting the engine and previously
-    /// running containers if offline compaction was needed.
+    fn oem_encode_cp(cp: u32, s: &str) -> Vec<u8> {
+        try_oem_encode_cp(cp, s).unwrap_or_else(|| s.as_bytes().to_vec())
+    }
+
+    fn oem_encode(s: &str) -> Vec<u8> {
+        use windows_sys::Win32::Globalization::GetOEMCP;
+        // SAFETY: `GetOEMCP()` takes no pointers and returns the system OEM codepage.
+        oem_encode_cp(unsafe { GetOEMCP() }, s)
+    }
+
+    fn oem_decode_cp(cp: u32, bytes: &[u8]) -> String {
+        use windows_sys::Win32::Globalization::MultiByteToWideChar;
+        if bytes.is_empty() {
+            return String::new();
+        }
+        // SAFETY: `bytes` is a valid slice; the first call queries the UTF-16 code unit count.
+        unsafe {
+            let len = MultiByteToWideChar(cp, 0, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0);
+            if len <= 0 {
+                return String::from_utf8_lossy(bytes).into_owned();
+            }
+            let mut wide = vec![0u16; len as usize];
+            let written = MultiByteToWideChar(cp, 0, bytes.as_ptr(), bytes.len() as i32, wide.as_mut_ptr(), len);
+            if written <= 0 {
+                return String::from_utf8_lossy(bytes).into_owned();
+            }
+            String::from_utf16_lossy(&wide[..written as usize])
+        }
+    }
+
+    fn oem_decode(bytes: &[u8]) -> String {
+        use windows_sys::Win32::Globalization::GetOEMCP;
+        // SAFETY: `GetOEMCP()` takes no pointers and returns the system OEM codepage.
+        oem_decode_cp(unsafe { GetOEMCP() }, bytes)
+    }
+
+    pub(super) fn can_oem_roundtrip_cp(cp: u32, s: &str) -> bool {
+        if s.is_ascii() {
+            return true;
+        }
+        try_oem_encode_cp(cp, s).is_some_and(|enc| oem_decode_cp(cp, &enc) == s)
+    }
+
+    fn strip_verbatim_prefix(path: &Path) -> String {
+        let s = path.to_string_lossy();
+        let trimmed = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_owned()
+        } else {
+            s.into_owned()
+        };
+        if trimmed.len() > 3 && trimmed.ends_with(['\\', '/']) {
+            trimmed.trim_end_matches(['\\', '/']).to_owned()
+        } else {
+            trimmed
+        }
+    }
+
+    fn short_path(path: &Path) -> Option<PathBuf> {
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let w = wide(path);
+        // SAFETY: `w` is NUL-terminated; first call queries the required UTF-16 buffer length.
+        let len = unsafe { GetShortPathNameW(w.as_ptr(), std::ptr::null_mut(), 0) };
+        if len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; len as usize];
+        // SAFETY: `buf` has length `len` returned by `GetShortPathNameW`.
+        let written = unsafe { GetShortPathNameW(w.as_ptr(), buf.as_mut_ptr(), len) };
+        if written == 0 || written >= len {
+            return None;
+        }
+        Some(PathBuf::from(String::from_utf16_lossy(&buf[..written as usize])))
+    }
+
+    fn windows_temp_dir() -> Option<PathBuf> {
+        use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+        let mut buf = [0u16; 260];
+        // SAFETY: `buf` is stack-allocated with length 260.
+        let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let sys_dir = if n > 0 && n <= buf.len() {
+            PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+        } else {
+            PathBuf::from(r"C:\Windows\System32")
+        };
+        Some(sys_dir.parent()?.join("Temp"))
+    }
+
+    pub(super) fn create_junction(link: &Path, target: &Path) -> io::Result<()> {
+        use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+
+        const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+        const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+
+        let clean = strip_verbatim_prefix(target);
+        let subst = if let Some(unc_rest) = clean.strip_prefix(r"\\") {
+            format!(r"\??\UNC\{unc_rest}")
+        } else {
+            format!(r"\??\{clean}")
+        };
+        let subst_u16: Vec<u16> = subst.encode_utf16().collect();
+        let print_u16: Vec<u16> = clean.encode_utf16().collect();
+        let subst_bytes = u16::try_from(subst_u16.len() * 2)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "junction target path too long"))?;
+        let print_bytes = u16::try_from(print_u16.len() * 2)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "junction target path too long"))?;
+        let path_bytes = usize::from(subst_bytes) + 2 + usize::from(print_bytes) + 2;
+        let data_len = u16::try_from(8 + path_bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "junction reparse buffer too large"))?;
+        let print_off = u16::try_from(usize::from(subst_bytes) + 2)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "junction target path too long"))?;
+
+        let mut buf = Vec::with_capacity(8 + usize::from(data_len));
+        buf.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+        buf.extend_from_slice(&data_len.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&subst_bytes.to_le_bytes());
+        buf.extend_from_slice(&print_off.to_le_bytes());
+        buf.extend_from_slice(&print_bytes.to_le_bytes());
+        for u in subst_u16 {
+            buf.extend_from_slice(&u.to_le_bytes());
+        }
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        for u in print_u16 {
+            buf.extend_from_slice(&u.to_le_bytes());
+        }
+        buf.extend_from_slice(&0u16.to_le_bytes());
+
+        let link_w = wide(link);
+        // SAFETY: `link_w` is NUL-terminated UTF-16; fails if `link` already exists.
+        if unsafe { CreateDirectoryW(link_w.as_ptr(), std::ptr::null()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        struct Cleanup<'a>(Option<&'a Path>);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                if let Some(p) = self.0 {
+                    let _ = fs::remove_dir(p);
+                }
+            }
+        }
+        let mut guard = Cleanup(Some(link));
+
+        // SAFETY: `link_w` is the empty directory just created by `CreateDirectoryW`.
+        let handle = unsafe {
+            CreateFileW(
+                link_w.as_ptr(),
+                GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                0,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let mut returned = 0u32;
+        // SAFETY: `handle` is an open directory reparse handle and `buf` holds a valid `REPARSE_DATA_BUFFER`.
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_SET_REPARSE_POINT,
+                buf.as_ptr().cast(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        let err = io::Error::last_os_error();
+        // SAFETY: `handle` is valid and owned by this function.
+        unsafe { CloseHandle(handle) };
+        if ok == 0 {
+            return Err(err);
+        }
+        guard.0 = None;
+        Ok(())
+    }
+
+    pub(super) struct DiskpartAlias {
+        pub(super) path: PathBuf,
+        temp_file: Option<PathBuf>,
+        temp_junction: Option<PathBuf>,
+    }
+
+    impl Drop for DiskpartAlias {
+        fn drop(&mut self) {
+            if let Some(file) = &self.temp_file {
+                let _ = fs::remove_file(file);
+            }
+            if let Some(junction) = &self.temp_junction {
+                let _ = fs::remove_dir(junction);
+            }
+        }
+    }
+
+    impl DiskpartAlias {
+        pub(super) fn prepare(vhdx: &Path) -> io::Result<Self> {
+            use windows_sys::Win32::Globalization::GetOEMCP;
+            // SAFETY: `GetOEMCP()` takes no pointers.
+            let cp = unsafe { GetOEMCP() };
+            let root = Self::pick_alias_root(cp).ok_or_else(|| {
+                io::Error::other(format!("diskpart cannot access non-OEM path: {}", vhdx.display()))
+            })?;
+            Self::prepare_in(vhdx, &root, cp)
+        }
+
+        fn pick_alias_root(cp: u32) -> Option<PathBuf> {
+            let candidates = [
+                windows_temp_dir(),
+                Some(crate::setup::dir()),
+                Some(std::env::temp_dir()),
+            ];
+            for cand in candidates.into_iter().flatten() {
+                let _ = fs::create_dir_all(&cand);
+                if !cand.is_dir() {
+                    continue;
+                }
+                let usable = if can_oem_roundtrip_cp(cp, &cand.to_string_lossy()) {
+                    Some(cand)
+                } else {
+                    short_path(&cand).filter(|s| can_oem_roundtrip_cp(cp, &s.to_string_lossy()))
+                };
+                if let Some(dir) = usable
+                    && probe_writable_in(&dir, false).is_ok()
+                {
+                    return Some(dir);
+                }
+            }
+            None
+        }
+
+        pub(super) fn prepare_in(vhdx: &Path, alias_root: &Path, cp: u32) -> io::Result<Self> {
+            let abs = std::path::absolute(vhdx)?;
+            let clean = PathBuf::from(strip_verbatim_prefix(&abs));
+            let s = clean.to_string_lossy();
+            if can_oem_roundtrip_cp(cp, &s) {
+                return Ok(Self {
+                    path: clean,
+                    temp_file: None,
+                    temp_junction: None,
+                });
+            }
+            let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let pid = std::process::id();
+            // Prefer a same-volume NTFS hardlink first: it handles both non-OEM
+            // directories and filenames without creating a reparse mount point
+            // (immune to RedirectionGuard / ERROR_UNTRUSTED_MOUNT_POINT).
+            let direct_link = alias_root.join(format!("kiri-dp-{pid}-{seq}.vhdx"));
+            if can_oem_roundtrip_cp(cp, &direct_link.to_string_lossy())
+                && fs::hard_link(&clean, &direct_link).is_ok()
+            {
+                return Ok(Self {
+                    path: direct_link.clone(),
+                    temp_file: Some(direct_link),
+                    temp_junction: None,
+                });
+            }
+            // Cross-volume fallback: try an existing 8.3 short path before
+            // falling back to a temporary NTFS directory junction.
+            if let Some(short) = short_path(&clean)
+                && can_oem_roundtrip_cp(cp, &short.to_string_lossy())
+            {
+                return Ok(Self {
+                    path: short,
+                    temp_file: None,
+                    temp_junction: None,
+                });
+            }
+            let parent = clean.parent().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, format!("invalid VHDX path: {}", vhdx.display()))
+            })?;
+            let leaf = clean.file_name().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, format!("invalid VHDX path: {}", vhdx.display()))
+            })?;
+            let junc = alias_root.join(format!("kiri-dp-dir-{pid}-{seq}"));
+            create_junction(&junc, parent)?;
+            let mut guard = Self {
+                path: PathBuf::new(),
+                temp_file: None,
+                temp_junction: Some(junc.clone()),
+            };
+            if can_oem_roundtrip_cp(cp, &leaf.to_string_lossy()) {
+                let target = junc.join(leaf);
+                if can_oem_roundtrip_cp(cp, &target.to_string_lossy()) {
+                    guard.path = target;
+                    return Ok(guard);
+                }
+            }
+            let junc_link = junc.join(format!("kiri-dp-{pid}-{seq}.vhdx"));
+            if !can_oem_roundtrip_cp(cp, &junc_link.to_string_lossy()) {
+                return Err(io::Error::other(format!("diskpart cannot access non-OEM path: {}", vhdx.display())));
+            }
+            fs::hard_link(&clean, &junc_link)?;
+            guard.path = junc_link.clone();
+            guard.temp_file = Some(junc_link);
+            Ok(guard)
+        }
+    }
+
+    fn write_new_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+        io::Write::write_all(&mut f, bytes)
+    }
+
+    fn compact_vhdx_diskpart_direct(vhdx: &Path, already_elevated: bool) -> io::Result<()> {
+        let target = DiskpartAlias::prepare(vhdx)?;
+        let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = crate::setup::dir();
+        let _ = fs::create_dir_all(&dir);
+        let script = dir.join(format!("compact-dp-{}-{seq}.txt", std::process::id()));
+        let content = diskpart_compact_script(&target.path)?;
+        write_new_bytes(&script, &oem_encode(&content))?;
+        if already_elevated {
+            let out = crate::win::tool("diskpart.exe")
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(std::process::Stdio::null())
+                .arg("/s")
+                .arg(&script)
+                .output();
+            let _ = fs::remove_file(&script);
+            match out {
+                Ok(o) if o.status.success() => Ok(()),
+                Ok(o) => {
+                    if let Ok(detach_body) = diskpart_detach_script(&target.path) {
+                        let detach_file = dir.join(format!("detach-dp-{}-{seq}.txt", std::process::id()));
+                        if write_new_bytes(&detach_file, &oem_encode(&detach_body)).is_ok() {
+                            let _ = crate::win::tool("diskpart.exe")
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .stdin(std::process::Stdio::null())
+                                .arg("/s")
+                                .arg(&detach_file)
+                                .output();
+                            let _ = fs::remove_file(&detach_file);
+                        }
+                    }
+                    let text = format!("{}\n{}", oem_decode(&o.stdout), oem_decode(&o.stderr));
+                    let code = o.status.code().unwrap_or(1) as u32;
+                    classify_compact_result(Ok(code), &text)
+                }
+                Err(e) => classify_compact_result(Err(e), ""),
+            }
+        } else {
+            let script_str = script.to_string_lossy().into_owned();
+            let code = crate::win::elevated(&crate::win::resolve("diskpart.exe"), &["/s", &script_str]);
+            let _ = fs::remove_file(&script);
+            if matches!(code, Ok(c) if c != 0 && c != 1223)
+                && let Ok(detach_body) = diskpart_detach_script(&target.path)
+            {
+                let detach_file = dir.join(format!("detach-dp-{}-{seq}.txt", std::process::id()));
+                if write_new_bytes(&detach_file, &oem_encode(&detach_body)).is_ok() {
+                    let detach_str = detach_file.to_string_lossy().into_owned();
+                    let _ = crate::win::elevated(&crate::win::resolve("diskpart.exe"), &["/s", &detach_str]);
+                    let _ = fs::remove_file(&detach_file);
+                }
+            }
+            classify_compact_result(code, "")
+        }
+    }
+
+    fn compact_vhdx(vhdx: &Path) -> io::Result<()> {
+        let _ = diskpart_compact_script(vhdx)?;
+        let already_elevated = crate::win::is_process_elevated();
+        let script = match crate::setup::VerifiedScript::open("kiri-admin.ps1") {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return compact_vhdx_diskpart_direct(vhdx, already_elevated);
+            }
+            Err(e) => return Err(e),
+        };
+        let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = crate::setup::dir();
+        fs::create_dir_all(&dir)?;
+        let err_file = dir.join(format!("compact-err-{}-{seq}.txt", std::process::id()));
+        let _ = fs::remove_file(&err_file);
+        let vhdx_str = vhdx.to_string_lossy().into_owned();
+        let err_str = err_file.to_string_lossy().into_owned();
+        let args = ["-CompactVhdx", "-Vhdx", &vhdx_str, "-ErrorFile", &err_str];
+        let run_res: io::Result<u32> = if already_elevated {
+            let out = crate::win::tool("powershell.exe")
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(std::process::Stdio::null())
+                .args(crate::win::PS_FILE)
+                .arg(script.path())
+                .args(args)
+                .output();
+            match out {
+                Ok(o) if o.status.success() => Ok(0),
+                Ok(o) => {
+                    if !err_file.is_file() {
+                        let fallback = format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                        let _ = fs::write(&err_file, fallback.trim().as_bytes());
+                    }
+                    Ok(o.status.code().unwrap_or(1) as u32)
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            crate::win::elevated_script(&script, &args)
+        };
+        drop(script);
+        let err_text = fs::read_to_string(&err_file).unwrap_or_default();
+        let _ = fs::remove_file(&err_file);
+        classify_compact_result(run_res, &err_text)
+    }
+
+    /// Reclaims unused space in Kiri's WSL 2 `ext4.vhdx` via guest `fstrim`
+    /// (plus offline VHDX compact when `ext4.vhdx` is not sparse, restarting
+    /// the engine and previously running containers when needed).
     pub fn reclaim() {
         crate::win::spawn_logged("kiri-storage-reclaim", || {
                 if GATE.is_active() {
@@ -982,81 +1746,93 @@ mod imp {
                 let t0 = std::time::Instant::now();
                 let distro = distro_name();
                 let vhdx = current_vhdx();
-                let before = vhdx_allocated(&vhdx).unwrap_or(0);
-                let running: Vec<String> = if crate::client::alive_quick() {
-                    crate::client::get_quick("/containers/json")
-                        .ok()
-                        .and_then(|v| v.as_array().cloned())
-                        .map(|a| a.iter().filter_map(|c| c["Id"].as_str().map(str::to_owned)).collect())
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                // 1. Discard freed ext4 blocks inside WSL.
-                let _ = wsl_run(&[
-                    std::ffi::OsStr::new("-d"),
-                    std::ffi::OsStr::new(&distro),
-                    std::ffi::OsStr::new("-u"),
-                    std::ffi::OsStr::new("root"),
-                    std::ffi::OsStr::new("--"),
-                    std::ffi::OsStr::new("sh"),
-                    std::ffi::OsStr::new("-c"),
-                    std::ffi::OsStr::new("fstrim /var/lib/kiri 2>/dev/null || true; fstrim / 2>/dev/null || true"),
-                ]);
-                // 2. Enable sparse VHDX if WSL supports it (can reclaim immediately).
-                let _ = wsl_run(&[
-                    std::ffi::OsStr::new("--manage"),
-                    std::ffi::OsStr::new(&distro),
-                    std::ffi::OsStr::new("--set-sparse"),
-                    std::ffi::OsStr::new("true"),
-                    std::ffi::OsStr::new("--allow-unsafe"),
-                ]);
-                let mid = vhdx_allocated(&vhdx).unwrap_or(before);
-                let (in_use_before, _) = wsl_disk_usage();
-                let still_reclaimable = reclaimable_bytes(Some(mid), in_use_before).unwrap_or(0) > 0 || mid >= before;
-                let mut compact_err: Option<String> = None;
-                if still_reclaimable && vhdx.is_file() {
-                    let was_stopped = crate::serve::is_stopped();
-                    if !was_stopped && crate::client::alive_quick() {
-                        let _ = crate::client::request("POST", "/kiri/sleep", None);
-                    }
-                    let pipe_guard = GATE.block_pipe();
-                    crate::serve::renew_bridge();
-                    let _ = wsl_run(&[std::ffi::OsStr::new("--terminate"), std::ffi::OsStr::new(&distro)]);
-                    if let Err(e) = compact_vhdx(&vhdx) {
-                        crate::serve::log(&format!("storage reclaim compact failed: {e}"));
-                        compact_err = Some(e.to_string());
-                    }
-                    pipe_guard.release();
-                    if !was_stopped {
-                        crate::serve::renew_bridge();
-                        let _ = crate::engine::ensure_daemon();
-                        for id in &running {
-                            let _ = crate::client::request("POST", &format!("/containers/{id}/start"), None);
+                let sparse = is_vhdx_sparse(&vhdx);
+                let usage_dir = crate::setup::dir();
+                let outcome = reclaim_with(
+                    vhdx.parent(),
+                    &usage_dir,
+                    vhdx.is_file(),
+                    sparse,
+                    || vhdx_allocated(&vhdx),
+                    wsl_disk_usage,
+                    || {
+                        // 0. Ask the running WSL daemon to prune orphaned blobs and layers
+                        // before `fstrim` so newly unlinked sectors are reclaimed on VHDX compaction.
+                        if !crate::serve::is_stopped() && crate::client::alive_quick() {
+                            let _ = crate::client::request_within(
+                                "POST",
+                                "/kiri/storage/reclaim",
+                                None,
+                                true,
+                                Some(std::time::Duration::from_secs(10)),
+                            );
                         }
-                    }
-                }
-                let after = vhdx_allocated(&vhdx).unwrap_or(mid);
-                let reclaimed = before.saturating_sub(after);
+                        // 1. Discard freed ext4 blocks inside WSL.
+                        let _ = wsl_run(&[
+                            std::ffi::OsStr::new("-d"),
+                            std::ffi::OsStr::new(&distro),
+                            std::ffi::OsStr::new("-u"),
+                            std::ffi::OsStr::new("root"),
+                            std::ffi::OsStr::new("--"),
+                            std::ffi::OsStr::new("sh"),
+                            std::ffi::OsStr::new("-c"),
+                            std::ffi::OsStr::new("fstrim /var/lib/kiri 2>/dev/null || true; fstrim / 2>/dev/null || true"),
+                        ]);
+                    },
+                    || {
+                        let running: Vec<String> = if crate::client::alive_quick() {
+                            crate::client::get_quick("/containers/json")
+                                .ok()
+                                .and_then(|v| v.as_array().cloned())
+                                .map(|a| a.iter().filter_map(|c| c["Id"].as_str().map(str::to_owned)).collect())
+                                .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        let was_stopped = crate::serve::is_stopped();
+                        if !was_stopped && crate::client::alive_quick() {
+                            let _ = crate::client::request("POST", "/kiri/sleep", None);
+                        }
+                        let pipe_guard = GATE.block_pipe();
+                        crate::serve::renew_bridge();
+                        let _ = wsl_run(&[std::ffi::OsStr::new("--terminate"), std::ffi::OsStr::new(&distro)]);
+                        if !wait_for_vhdx_unlock(
+                            || vhdx_exclusively_unlocked(&vhdx),
+                            std::thread::sleep,
+                            || {
+                                crate::serve::log("storage reclaim: ext4.vhdx still held after wsl --terminate; running wsl --shutdown");
+                                let _ = wsl_run(&[std::ffi::OsStr::new("--shutdown")]);
+                            },
+                        ) {
+                            crate::serve::log("storage reclaim: ext4.vhdx remained locked after wsl --shutdown wait");
+                        }
+                        let mut compact_err = None;
+                        if let Err(e) = compact_vhdx(&vhdx) {
+                            crate::serve::log(&format!("storage reclaim compact failed: {e}"));
+                            compact_err = Some(e.to_string());
+                        }
+                        pipe_guard.release();
+                        if !was_stopped {
+                            crate::serve::renew_bridge();
+                            let _ = crate::engine::ensure_daemon();
+                            for id in &running {
+                                let _ = crate::client::request("POST", &format!("/containers/{id}/start"), None);
+                            }
+                        }
+                        compact_err
+                    },
+                );
                 let elapsed_ms = t0.elapsed().as_millis() as u64;
-                let (raw_in_use, _) = wsl_disk_usage();
-                if compact_err.is_none()
-                    && let (Some(raw), Some(root)) = (raw_in_use, vhdx.parent())
-                {
-                    write_vhdx_overhead(root, after.saturating_sub(raw));
-                }
-                let recorded = vhdx.parent().and_then(read_vhdx_overhead);
-                let (in_use, _) = effective_vhdx_in_use(Some(after), raw_in_use, recorded);
-                if let Some(err) = compact_err && reclaimed == 0 {
+                if let Some(err) = outcome.error {
                     emit(json!({"type": "storagereclaimed", "error": err}).to_string());
                 } else {
                     emit(
                         json!({
                             "type": "storagereclaimed",
-                            "before": before,
-                            "after": after,
-                            "reclaimed": reclaimed,
-                            "in_use": in_use,
+                            "before": outcome.before,
+                            "after": outcome.after,
+                            "reclaimed": outcome.reclaimed,
+                            "in_use": outcome.in_use,
                             "elapsed_ms": elapsed_ms,
                         })
                         .to_string(),
@@ -1265,6 +2041,435 @@ mod tests {
         // If new container files reuse preallocated blocks so host - raw < saved floor, clamp downward.
         let (eff2, clamp2) = effective_vhdx_in_use(Some(17_400_000_000), Some(16_000_000_000), read_vhdx_overhead(&d));
         assert_eq!((eff2, clamp2), (Some(17_400_000_000), Some(1_400_000_000)));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn compact_script_and_admin_helper_validate_paths_and_fallback_order() {
+        let vhdx = Path::new(r"C:\Users\Müller\AppData\Local\Kiri\wsl\kiri\ext4.vhdx");
+        assert_eq!(
+            diskpart_compact_script(vhdx).unwrap(),
+            "select vdisk file=\"C:\\Users\\Müller\\AppData\\Local\\Kiri\\wsl\\kiri\\ext4.vhdx\"\r\nattach vdisk readonly\r\ncompact vdisk\r\ndetach vdisk\r\n"
+        );
+        assert_eq!(
+            diskpart_detach_script(vhdx).unwrap(),
+            "select vdisk file=\"C:\\Users\\Müller\\AppData\\Local\\Kiri\\wsl\\kiri\\ext4.vhdx\"\r\ndetach vdisk\r\n"
+        );
+        for bad in ["", r#"C:\bad"quote\ext4.vhdx"#, "C:\\bad\r\nline\\ext4.vhdx"] {
+            assert_eq!(diskpart_compact_script(Path::new(bad)).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(diskpart_detach_script(Path::new(bad)).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
+
+        let admin_ps1 = include_str!("../../../contrib/windows/kiri-admin.ps1");
+        assert!(admin_ps1.contains("[switch]$CompactVhdx"));
+        let opt_pos = admin_ps1.find("Optimize-VHD").expect("Optimize-VHD in kiri-admin.ps1");
+        let dp_pos = admin_ps1.find(r#"System32\diskpart.exe"#).expect("diskpart.exe in kiri-admin.ps1");
+        assert!(opt_pos < dp_pos, "Optimize-VHD must be attempted before diskpart.exe fallback");
+        assert!(admin_ps1.contains("ReparsePoint"), "kiri-admin.ps1 must guard against reparse points");
+        assert!(admin_ps1.contains("UTF8Encoding $false"), "kiri-admin.ps1 must write UTF-8 without BOM to -ErrorFile");
+        assert!(admin_ps1.contains("New-Item -ItemType Junction"), "kiri-admin.ps1 must alias non-OEM Unicode parent dirs via NTFS junction");
+        assert!(admin_ps1.contains("[IO.Directory]::Delete"), "kiri-admin.ps1 must clean up temporary junctions safely");
+
+        let uni = Path::new(r"C:\Temp\日本語-café\test-dp.vhdx");
+        assert!(diskpart_compact_script(uni).unwrap().contains("日本語-café\\test-dp.vhdx"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn diskpart_unicode_alias_handles_non_oem_paths_and_cleans_up() {
+        const CP850: u32 = 850;
+        assert!(imp::can_oem_roundtrip_cp(CP850, r"C:\Users\Alice\ext4.vhdx"));
+        assert!(imp::can_oem_roundtrip_cp(CP850, r"C:\Users\Müller\ext4.vhdx"));
+        assert!(!imp::can_oem_roundtrip_cp(CP850, r"C:\Temp\日本語-café\test-dp.vhdx"));
+
+        let root = scratch("dp-unicode");
+        let alias_root = root.join("ascii-root");
+        fs::create_dir_all(&alias_root).unwrap();
+
+        // 1. ASCII path keeps direct target with no temp files or junctions.
+        let ascii_vhdx = root.join("direct.vhdx");
+        fs::write(&ascii_vhdx, b"ascii").unwrap();
+        let direct = imp::DiskpartAlias::prepare_in(&ascii_vhdx, &alias_root, CP850).unwrap();
+        assert_eq!(fs::read(&direct.path).unwrap(), b"ascii");
+        drop(direct);
+        assert_eq!(fs::read_dir(&alias_root).unwrap().count(), 0);
+
+        // 2. Non-OEM parent directory (including spaces, brackets, and ampersand) uses hardlink/alias.
+        for dir_name in ["日本語-café", "日本語 [café] & (1)"] {
+            let uni_dir = root.join(dir_name);
+            fs::create_dir_all(&uni_dir).unwrap();
+            let uni_vhdx = uni_dir.join("test-dp.vhdx");
+            fs::write(&uni_vhdx, b"vhdx-payload").unwrap();
+
+            let alias = imp::DiskpartAlias::prepare_in(&uni_vhdx, &alias_root, CP850).unwrap();
+            let alias_str = alias.path.to_string_lossy().into_owned();
+            assert!(imp::can_oem_roundtrip_cp(CP850, &alias_str), "alias path must round-trip in CP850: {alias_str}");
+            assert_eq!(fs::read(&alias.path).unwrap(), b"vhdx-payload");
+            drop(alias);
+
+            assert!(uni_vhdx.is_file(), "dropping alias must preserve original VHDX");
+            assert_eq!(fs::read_dir(&alias_root).unwrap().count(), 0, "temporary alias must be cleaned up");
+        }
+
+        // 3. Non-OEM filename uses temporary hardlink and preserves original file on drop.
+        let non_oem_leaf = root.join("日本語-café").join("テスト.vhdx");
+        fs::write(&non_oem_leaf, b"leaf-payload").unwrap();
+        let leaf_alias = imp::DiskpartAlias::prepare_in(&non_oem_leaf, &alias_root, CP850).unwrap();
+        let leaf_str = leaf_alias.path.to_string_lossy().into_owned();
+        assert!(imp::can_oem_roundtrip_cp(CP850, &leaf_str), "hardlink alias must round-trip in CP850: {leaf_str}");
+        assert_eq!(fs::read(&leaf_alias.path).unwrap(), b"leaf-payload");
+        drop(leaf_alias);
+        assert!(non_oem_leaf.is_file(), "dropping hardlink alias must preserve original VHDX");
+        assert_eq!(fs::read_dir(&alias_root).unwrap().count(), 0, "temporary hardlink must be cleaned up");
+
+        // 4. Cross-volume fallback junction creation/removal also cleans up cleanly
+        //    (traversal is checked when not restricted by RedirectionTrust / runas 0x20000).
+        let junc = alias_root.join("dp-crossvol-junc");
+        let uni_dir = root.join("日本語-café");
+        imp::create_junction(&junc, &uni_dir).unwrap();
+        match fs::read(junc.join("test-dp.vhdx")) {
+            Ok(bytes) => assert_eq!(bytes, b"vhdx-payload"),
+            Err(e) if e.raw_os_error() == Some(448) => {}
+            Err(e) => panic!("unexpected junction read error: {e}"),
+        }
+        fs::remove_dir(&junc).unwrap();
+        assert!(uni_dir.join("test-dp.vhdx").is_file(), "removing junction must preserve target VHDX");
+        assert_eq!(fs::read_dir(&alias_root).unwrap().count(), 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compact_uac_cancel_and_utf8_diskpart_errors_classify_cleanly() {
+        assert!(classify_compact_result(Ok(0), "").is_ok());
+
+        for cancelled in [
+            classify_compact_result(Err(io::Error::from_raw_os_error(1223)), ""),
+            classify_compact_result(Ok(1223), ""),
+            classify_compact_result(Err(io::Error::from_raw_os_error(740)), ""),
+        ] {
+            let err = cancelled.unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(err.to_string(), UAC_COMPACT_REQUIRED);
+        }
+        assert!(is_uac_cancelled_os_error(Some(1223)));
+        assert!(!is_uac_cancelled_os_error(Some(5)));
+        assert!(!is_uac_cancelled_os_error(None));
+
+        let en_locked = "\u{feff}\r\nMicrosoft DiskPart version 10.0.26100.1150\r\n\r\nCopyright (C) Microsoft Corporation.\r\nOn computer: PC100\r\n\r\nDiskPart has encountered an error: The process cannot access the file because it is being used by another process.\r\nSee the System Event Log for more information.\r\n\r\nThere is no virtual disk selected.\r\n";
+        assert_eq!(
+            classify_compact_result(Ok(1), en_locked).unwrap_err().to_string(),
+            "DiskPart has encountered an error: The process cannot access the file because it is being used by another process."
+        );
+
+        let de_mid_script = "Microsoft DiskPart-Version 10.0.26100.1150\r\n\r\nCopyright (C) Microsoft Corporation.\r\nAuf Computer: DESKTOP-DE\r\n\r\nDie Datei für den virtuellen Datenträger wurde von DiskPart erfolgreich ausgewählt.\r\n  100 Prozent abgeschlossen\r\nFehler beim Dienst für virtuelle Datenträger:\r\nDer Prozess kann nicht auf die Datei zugreifen, da sie von einem anderen Prozess verwendet wird.\r\n";
+        assert_eq!(
+            classify_compact_result(Ok(1), de_mid_script).unwrap_err().to_string(),
+            "Fehler beim Dienst für virtuelle Datenträger: Der Prozess kann nicht auf die Datei zugreifen, da sie von einem anderen Prozess verwendet wird."
+        );
+
+        assert_eq!(
+            classify_compact_result(Ok(1), "Failed to compact the virtual disk.\n").unwrap_err().to_string(),
+            "Failed to compact the virtual disk."
+        );
+        assert_eq!(
+            classify_compact_result(Ok(5), "   \r\n  ").unwrap_err().to_string(),
+            "diskpart compact failed (exit code 5)"
+        );
+    }
+
+    #[test]
+    fn vhdx_unlock_wait_retries_before_escalating_to_wsl_shutdown() {
+        // 1. Immediately unlocked: zero sleeps and no wsl --shutdown.
+        let mut sleeps = Vec::new();
+        let mut shutdowns = 0usize;
+        assert!(wait_for_vhdx_unlock(
+            || true,
+            |d| sleeps.push(d),
+            || shutdowns += 1,
+        ));
+        assert!(sleeps.is_empty());
+        assert_eq!(shutdowns, 0);
+
+        // 2. Unlocks on the 4th retry after wsl --terminate: no wsl --shutdown.
+        let mut probes = 0usize;
+        let mut sleeps = 0usize;
+        let mut shutdowns = 0usize;
+        assert!(wait_for_vhdx_unlock(
+            || {
+                probes += 1;
+                probes > 4
+            },
+            |d| {
+                assert_eq!(d, VHDX_LOCK_POLL_INTERVAL);
+                sleeps += 1;
+            },
+            || shutdowns += 1,
+        ));
+        assert_eq!(sleeps, 4);
+        assert_eq!(shutdowns, 0);
+
+        // 3. Another WSL distro keeps vmwp.exe holding ext4.vhdx across the terminate window;
+        //    escalates to wsl --shutdown once and unlocks 2 polls later.
+        let after_shutdown = std::cell::Cell::new(false);
+        let mut post_polls = 0usize;
+        let mut sleeps = 0usize;
+        let mut shutdowns = 0usize;
+        assert!(wait_for_vhdx_unlock(
+            || {
+                if !after_shutdown.get() {
+                    false
+                } else {
+                    post_polls += 1;
+                    post_polls > 2
+                }
+            },
+            |_| sleeps += 1,
+            || {
+                shutdowns += 1;
+                after_shutdown.set(true);
+            },
+        ));
+        assert_eq!(shutdowns, 1);
+        assert_eq!(sleeps, VHDX_TERMINATE_WAIT_POLLS + 2);
+
+        // 4. Remains locked across both windows: returns false after bounded waits.
+        let mut sleeps = 0usize;
+        let mut shutdowns = 0usize;
+        assert!(!wait_for_vhdx_unlock(
+            || false,
+            |_| sleeps += 1,
+            || shutdowns += 1,
+        ));
+        assert_eq!(shutdowns, 1);
+        assert_eq!(sleeps, VHDX_TERMINATE_WAIT_POLLS + VHDX_SHUTDOWN_WAIT_POLLS);
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let d = scratch("vhdx-lock");
+            let f = d.join("ext4.vhdx");
+            fs::write(&f, b"vhdxfile").unwrap();
+            assert!(imp::vhdx_exclusively_unlocked(&f));
+            let held = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&f).unwrap();
+            assert!(!imp::vhdx_exclusively_unlocked(&f));
+            drop(held);
+            assert!(imp::vhdx_exclusively_unlocked(&f));
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn vhdx_usage_cache_round_trips_atomically_and_clears() {
+        let d = scratch("vhdx-usage");
+        assert_eq!(read_vhdx_usage(&d), None);
+
+        write_vhdx_usage(&d, 15_000_000_000, 1u64 << 40).unwrap();
+        assert_eq!(read_vhdx_usage(&d), Some((15_000_000_000, 1u64 << 40)));
+
+        // Overwrite atomically and verify no leftover temp files.
+        write_vhdx_usage(&d, 12_500_000_000, 1u64 << 40).unwrap();
+        assert_eq!(read_vhdx_usage(&d), Some((12_500_000_000, 1u64 << 40)));
+        let entries: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec![VHDX_USAGE_FILE]);
+
+        // Malformed files return None cleanly.
+        fs::write(d.join(VHDX_USAGE_FILE), b"123\n").unwrap();
+        assert_eq!(read_vhdx_usage(&d), None);
+        fs::write(d.join(VHDX_USAGE_FILE), b"1 2 3\n").unwrap();
+        assert_eq!(read_vhdx_usage(&d), None);
+
+        clear_vhdx_usage(&d);
+        assert_eq!(read_vhdx_usage(&d), None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn report_uses_cached_vhdx_usage_and_overhead_when_stopped_and_omits_false_vhdx_sparse() {
+        let d = scratch("report-stopped");
+        let root = d.join("wsl/kiri");
+        let usage_dir = d.join("local");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&usage_dir).unwrap();
+
+        // Populate cached usage (15 GB in use, 1 TiB virtual limit) and overhead (2.4 GB).
+        write_vhdx_usage(&usage_dir, 15_000_000_000, 1u64 << 40).unwrap();
+        write_vhdx_overhead(&root, 2_400_000_000);
+
+        // 1. Stopped engine (`live_usage = (None, None)`) with 22 GB ext4.vhdx on host
+        //    computes disk_in_use = 17.4 GB and reclaimable = 4.6 GB without false positives.
+        let metrics = compute_disk_metrics(&root, &usage_dir, Some(22_000_000_000), false, (None, None));
+        assert_eq!(metrics.disk_host, Some(22_000_000_000));
+        assert_eq!(metrics.disk_in_use, Some(17_400_000_000));
+        assert_eq!(metrics.disk_limit, Some(1u64 << 40));
+        assert_eq!(metrics.reclaimable, Some(4_600_000_000));
+        assert!(!metrics.vhdx_sparse);
+
+        let v = build_report(ReportInput {
+            path: root.clone(),
+            default: root.clone(),
+            custom: false,
+            state: "ok",
+            used: Some(22_000_000_000),
+            free: Some(100_000_000_000),
+            fs: Some("NTFS".into()),
+            metrics,
+            moving: None,
+            error: None,
+            old: None,
+        });
+        assert_eq!(v["disk_host"], 22_000_000_000u64);
+        assert_eq!(v["disk_in_use"], 17_400_000_000u64);
+        assert_eq!(v["disk_limit"], 1u64 << 40);
+        assert_eq!(v["reclaimable"], 4_600_000_000u64);
+        assert!(!v.as_object().unwrap().contains_key("vhdx_sparse"), "false vhdx_sparse must be skipped");
+
+        // 2. Stopped engine right after compaction (17.4 GB host) reports reclaimable == 0
+        //    and serializes `vhdx_sparse: true` when sparse.
+        let sparse_metrics = compute_disk_metrics(&root, &usage_dir, Some(17_400_000_000), true, (None, None));
+        assert_eq!(sparse_metrics.reclaimable, Some(0));
+        let v_sparse = build_report(ReportInput {
+            path: root.clone(),
+            default: root.clone(),
+            custom: false,
+            state: "ok",
+            used: Some(17_400_000_000),
+            free: Some(100_000_000_000),
+            fs: Some("NTFS".into()),
+            metrics: sparse_metrics,
+            moving: None,
+            error: None,
+            old: None,
+        });
+        assert_eq!(v_sparse["vhdx_sparse"], true);
+        assert_eq!(v_sparse["reclaimable"], 0);
+        let parsed: StorageReport = serde_json::from_value(v.clone()).unwrap();
+        assert!(!parsed.vhdx_sparse, "default deserialization when omitted must be false");
+
+        // 3. Missing ext4.vhdx (`disk_host == None`) while stopped never leaks stale cached numbers.
+        let absent = compute_disk_metrics(&root, &usage_dir, None, false, (None, None));
+        assert_eq!(absent, DiskMetrics::default());
+
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sparse_vhdx_runs_fstrim_only_and_skips_compact_vhdx() {
+        let d = scratch("sparse-reclaim");
+        let root = d.join("wsl/kiri");
+        let usage_dir = d.join("local");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&usage_dir).unwrap();
+        write_vhdx_usage(&usage_dir, 10_000_000_000, 1u64 << 40).unwrap();
+
+        // 1. Sparse ext4.vhdx: fstrim runs (shrinking host allocation online), compact_vhdx
+        //    is NEVER invoked even when reclaimable space existed before fstrim, and
+        //    vhdx-overhead is updated from post-fstrim live usage.
+        let mut alloc_calls = 0usize;
+        let mut fstrim_calls = 0usize;
+        let mut compact_calls = 0usize;
+        let out_sparse = reclaim_with(
+            Some(&root),
+            &usage_dir,
+            true,
+            true,
+            || {
+                alloc_calls += 1;
+                Some(if alloc_calls == 1 { 20_000_000_000 } else { 12_000_000_000 })
+            },
+            || (Some(10_000_000_000), Some(1u64 << 40)),
+            || fstrim_calls += 1,
+            || {
+                compact_calls += 1;
+                None
+            },
+        );
+        assert_eq!(fstrim_calls, 1);
+        assert_eq!(compact_calls, 0, "sparse VHDX must skip offline compact_vhdx and UAC");
+        assert_eq!(out_sparse.before, 20_000_000_000);
+        assert_eq!(out_sparse.after, 12_000_000_000);
+        assert_eq!(out_sparse.reclaimed, 8_000_000_000);
+        assert_eq!(out_sparse.in_use, Some(12_000_000_000));
+        assert_eq!(out_sparse.error, None);
+        assert_eq!(read_vhdx_overhead(&root), Some(2_000_000_000));
+
+        // Even if sparse VHDX reports reclaimable > 0 after fstrim, compact_vhdx stays skipped.
+        let mut compact_calls_2 = 0usize;
+        let out_sparse_noop = reclaim_with(
+            Some(&root),
+            &usage_dir,
+            true,
+            true,
+            || Some(20_000_000_000),
+            || (Some(10_000_000_000), Some(1u64 << 40)),
+            || {},
+            || {
+                compact_calls_2 += 1;
+                None
+            },
+        );
+        assert_eq!(compact_calls_2, 0);
+        assert_eq!(out_sparse_noop.reclaimed, 0);
+        assert_eq!(out_sparse_noop.error, None);
+
+        // 2. Non-sparse ext4.vhdx with reclaimable space invokes compact_vhdx.
+        let root_nonsparse = d.join("wsl/kiri-nonsparse");
+        fs::create_dir_all(&root_nonsparse).unwrap();
+        let mut alloc_nonsparse = 0usize;
+        let mut compact_nonsparse = 0usize;
+        let out_nonsparse = reclaim_with(
+            Some(&root_nonsparse),
+            &usage_dir,
+            true,
+            false,
+            || {
+                alloc_nonsparse += 1;
+                Some(if alloc_nonsparse <= 2 { 20_000_000_000 } else { 12_200_000_000 })
+            },
+            || (Some(10_000_000_000), Some(1u64 << 40)),
+            || {},
+            || {
+                compact_nonsparse += 1;
+                None
+            },
+        );
+        assert_eq!(compact_nonsparse, 1);
+        assert_eq!(out_nonsparse.reclaimed, 7_800_000_000);
+        assert_eq!(read_vhdx_overhead(&root_nonsparse), Some(2_200_000_000));
+
+        // 3. Real Win32 GetFileAttributesW sparse detection on NTFS when running on Windows.
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::IO::DeviceIoControl;
+            const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+
+            let fpath = d.join("probe-sparse.vhdx");
+            fs::write(&fpath, b"testvhdx").unwrap();
+            assert!(!imp::is_vhdx_sparse(&fpath));
+            let file = fs::OpenOptions::new().read(true).write(true).open(&fpath).unwrap();
+            let mut bytes_returned = 0u32;
+            // SAFETY: valid open file handle and FSCTL_SET_SPARSE takes no input/output buffers.
+            let ok = unsafe {
+                DeviceIoControl(
+                    file.as_raw_handle() as _,
+                    FSCTL_SET_SPARSE,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut bytes_returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            drop(file);
+            assert_ne!(ok, 0, "FSCTL_SET_SPARSE failed: {}", io::Error::last_os_error());
+            assert!(imp::is_vhdx_sparse(&fpath));
+        }
+
         let _ = fs::remove_dir_all(&d);
     }
 }

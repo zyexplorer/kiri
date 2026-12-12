@@ -97,6 +97,12 @@ mod k8s;
 mod kubeconfig;
 #[cfg(unix)]
 mod machine;
+// `kiri node enable | disable`: a Linux host as a Kubernetes node.
+#[cfg(any(unix, windows))]
+mod node;
+// `kiri keeper list | check | stop | restart`: per-pod keeper management (Pieces 3s-2, 3v-2).
+#[cfg(any(unix, windows))]
+mod keeper_cli;
 #[cfg(unix)]
 mod registry_cli;
 #[cfg(unix)]
@@ -104,6 +110,7 @@ mod run;
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod scan;
+mod plugins;
 // `kiri scan`: vulnerability scanning from the terminal (Windows: in WSL).
 #[cfg(unix)]
 mod scan_cli;
@@ -125,6 +132,11 @@ mod wsl;
 mod share;
 #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "window")))]
 mod ui;
+// The window's ask for a GitHub star (ui/ on the Mac and Linux, kiri-win on
+// Windows), and `kiri star-prompt` on every system.
+#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "window"), windows))]
+#[cfg_attr(windows, allow(dead_code))]
+mod star;
 #[allow(dead_code)]
 mod weburl;
 #[cfg(unix)]
@@ -132,6 +144,10 @@ mod weburl;
 mod tools;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod update;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod update_err;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod version;
 
 const USAGE_LINES: &[&str] = &[
     "usage: kiri COMMAND          docker's commands, on Kiri: kiri run, ps, exec,",
@@ -149,6 +165,8 @@ const USAGE_LINES: &[&str] = &[
     #[cfg(windows)]
     "       kiri setup [--use]         ensure Kiri's docker context and CLI plugins in ~/.docker",
     #[cfg(any(unix, windows))]
+    "       kiri star-prompt off|on    whether the window asks, once, for a star on GitHub",
+    #[cfg(any(unix, windows))]
     "       kiri build-with [docker|kiri|status]   which builder docker build uses",
     #[cfg(any(unix, windows))]
     "       kiri builder [use forge|buildkit | check | update]   which builder kiri build uses, and Forge updates",
@@ -158,18 +176,23 @@ const USAGE_LINES: &[&str] = &[
     "       kiri storage [status | reclaim]   storage location, disk usage, and reclaiming VM disk space",
     "       kiri registry [insecure|mirror] [list | add X... | remove X...]   daemon.json's insecure registries and Docker Hub mirrors",
     "       kiri scan [--json] [--history] <image>   known vulnerabilities in an image, found by Grype",
+    "       kiri plugin ls | install PATH | rm | on | off | show | set | activity | check | new | NAME CMD",
     #[cfg(target_os = "macos")]
     "       kiri update [--check] [--forge] [-y|--yes]   update Kiri or Forge (with a container: docker's update)",
     #[cfg(any(target_os = "linux", windows))]
     "       kiri update --check | --forge [-y|--yes]   check for a newer Kiri or update Forge (with a container: docker's update)",
+    #[cfg(any(target_os = "macos", windows))]
+    "       kiri update --when-away [on|off]   after 14 days unopened, Kiri downloads the newest version as it opens (asks before restarting)",
     "       kiri doctor [--json]       whether Kiri works here, and what to run when a part doesn't",
     "       kiri diag logs [-f] [--ui|--engine|--cli] [--errors] [-n N]",
     "       kiri diag report [--out PATH] [--send]   (a file to send us, tokens taken out)",
     "       kiri PORT [NAME]           share a local port on the internet (same as kiri share PORT)",
-    "       kiri share PORT|CONTAINER [--name N] | share login | logout | status",
+    "       kiri share PORT|CONTAINER [--name N] [--auth USER:PASS|PASSCODE] | share login | logout | status",
     "       kiri k8s start [--use] | stop | status | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
     "       kiri usb [list] | attach DEVICE | detach DEVICE   USB devices for containers, beta (Mac: pass through to the VM)",
     "       kiri machine create NAME [--distro D] | list | shell NAME | stop | delete NAME",
+    #[cfg(target_os = "linux")]
+    "       kiri node enable [--yes] | disable [--yes]   Kiri as a Kubernetes node's runtime (systemd hosts)",
     #[cfg(target_os = "macos")]
     "       kiri vm [status | set --shared-nat on|off]   VM networking (off avoids macOS InternetSharing)",
     #[cfg(target_os = "macos")]
@@ -200,6 +223,7 @@ const DAEMON_USAGE: &str = "usage: kiri daemon";
 const RAW_USAGE: &str = "usage: kiri raw run [--rm] [-e KEY=VALUE]... [-u USER] [-w DIR] [--timings] IMAGE [COMMAND...]\n       kiri raw pull <image> | raw images | raw rmi <image>...";
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 const UI_USAGE: &str = "usage: kiri ui [--start] [--view containers|images|volumes|networks|builds]";
+const STAR_PROMPT_USAGE: &str = "usage: kiri star-prompt off|on";
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn parse_ui_args(rest: &[String]) -> std::io::Result<Option<(bool, Option<String>)>> {
@@ -275,10 +299,15 @@ enum Command<'a> {
     Registry(&'a [String]),
     #[cfg(unix)]
     Scan(&'a [String]),
+    Plugin(&'a [String]),
     #[cfg(unix)]
     K8s(&'a [String]),
     #[cfg(unix)]
     Machine(&'a [String]),
+    #[cfg(any(unix, windows))]
+    Node(&'a [String]),
+    #[cfg(any(unix, windows))]
+    Keeper(&'a [String]),
     #[cfg(unix)]
     Usb(&'a [String]),
     #[cfg(any(target_os = "macos", windows))]
@@ -301,6 +330,9 @@ enum Command<'a> {
     Docker(&'a [String]),
     #[cfg(windows)]
     Wsl(&'a [String]),
+    /// `kiri star-prompt off|on`: whether the window may ask for a star.
+    StarPrompt(bool),
+    StarPromptInvalid,
 }
 
 impl<'a> Command<'a> {
@@ -357,10 +389,15 @@ impl<'a> Command<'a> {
             Some("registry") => Some(Command::Registry(&args[1..])),
             #[cfg(unix)]
             Some("scan") => Some(Command::Scan(&args[1..])),
+            Some("plugin") => Some(Command::Plugin(&args[1..])),
             #[cfg(unix)]
             Some("k8s") => Some(Command::K8s(&args[1..])),
             #[cfg(unix)]
             Some("machine") => Some(Command::Machine(&args[1..])),
+            #[cfg(any(unix, windows))]
+            Some("node") => Some(Command::Node(&args[1..])),
+            #[cfg(any(unix, windows))]
+            Some("keeper") => Some(Command::Keeper(&args[1..])),
             #[cfg(unix)]
             Some("usb") => Some(Command::Usb(&args[1..])),
             #[cfg(any(target_os = "macos", windows))]
@@ -371,6 +408,11 @@ impl<'a> Command<'a> {
             Some("update") if !docker::is_container_update(&args[1..]) => Some(Command::Update(&args[1..])),
             #[cfg(unix)]
             Some("diag") => Some(Command::Diag(&args[1..])),
+            Some("star-prompt") => match (args.get(1).map(String::as_str), args.len()) {
+                (Some("off"), 2) => Some(Command::StarPrompt(false)),
+                (Some("on"), 2) => Some(Command::StarPrompt(true)),
+                _ => Some(Command::StarPromptInvalid),
+            },
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Some("ui") => Some(Command::Ui(args)),
             // The native builder first, BuildKit for what it does not cover.
@@ -448,8 +490,8 @@ fn main() -> ExitCode {
         #[cfg(windows)]
         return exit_cli(builderswitch::run_forge_windows_as(forge_args, Some(prog)), Some("forge"));
     }
-    let args: Vec<String> = raw_args.into_iter().skip(1).collect();
-    let parsed = Command::parse(&args);
+    let args = raw_args.get(1..).unwrap_or(&[]);
+    let parsed = Command::parse(args);
     match parsed {
         Some(Command::Help) => {
             println!("{}", usage());
@@ -555,7 +597,8 @@ fn main() -> ExitCode {
         #[cfg(windows)]
         Some(Command::Setup(rest)) => setup_win::run(rest),
         #[cfg(any(unix, windows))]
-        Some(Command::Share(rest)) => share::run(rest),
+        // A plugin's way to share (`kiri share web --FLAG`), or Kiri Share.
+        Some(Command::Share(rest)) => plugins::share_cli::run_if_plugin(rest).unwrap_or_else(|| share::run(rest).map(|()| plugins::share_cli::help(rest))),
         #[cfg(unix)]
         Some(Command::Start(rest)) => {
             if !rest.is_empty() {
@@ -581,10 +624,15 @@ fn main() -> ExitCode {
         Some(Command::Registry(rest)) => registry_cli::run(rest),
         #[cfg(unix)]
         Some(Command::Scan(rest)) => scan_cli::run(rest),
+        Some(Command::Plugin(rest)) => std::process::exit(plugins::cli::run(rest)),
         #[cfg(unix)]
         Some(Command::K8s(rest)) => k8s::run(rest),
         #[cfg(unix)]
         Some(Command::Machine(rest)) => machine::run(rest),
+        #[cfg(any(unix, windows))]
+        Some(Command::Node(rest)) => node::run(rest),
+        #[cfg(any(unix, windows))]
+        Some(Command::Keeper(rest)) => keeper_cli::run(rest),
         #[cfg(unix)]
         Some(Command::Usb(rest)) => usb::run(rest),
         #[cfg(any(target_os = "macos", windows))]
@@ -604,6 +652,16 @@ fn main() -> ExitCode {
             Ok(Some((start, view))) => ui::run(start, view),
             Err(e) => Err(e),
         },
+        Some(Command::StarPromptInvalid) if args.iter().skip(1).any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) => {
+            println!("{STAR_PROMPT_USAGE}");
+            Ok(())
+        }
+        Some(Command::StarPromptInvalid) => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, STAR_PROMPT_USAGE)),
+        #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "window"), windows))]
+        Some(Command::StarPrompt(on)) => star_prompt(on),
+        // The static engine has no window, so no ask: the package's window says so, or that there is none.
+        #[cfg(all(target_os = "linux", not(feature = "window")))]
+        Some(Command::StarPrompt(_)) => window(args),
         // The static engine has no window: the package's own build of it.
         #[cfg(all(target_os = "linux", not(feature = "window")))]
         Some(Command::Ui(all)) => match parse_ui_args(&all[1..]) {
@@ -658,15 +716,75 @@ fn main() -> ExitCode {
 #[cfg(all(target_os = "linux", not(feature = "window")))]
 const WINDOW: &str = "/usr/lib/kiri/kiri-window";
 
+/// Parses `LD_TRACE_LOADED_OBJECTS=1` stdout for dynamic libraries reported as
+/// `=> not found`, trimming whitespace and deduplicating in first-seen order.
+#[cfg(any(all(target_os = "linux", not(feature = "window")), test))]
+fn missing_shared_libs(trace: &str) -> Vec<String> {
+    let mut missing = Vec::new();
+    for line in trace.lines() {
+        let Some((name, rhs)) = line.trim().split_once("=>") else {
+            continue;
+        };
+        if rhs.trim() == "not found" {
+            let name = name.trim();
+            if !name.is_empty() && !missing.iter().any(|m| m == name) {
+                missing.push(name.to_owned());
+            }
+        }
+    }
+    missing
+}
+
+#[cfg(any(all(target_os = "linux", not(feature = "window")), test))]
+fn missing_window_binary_message() -> &'static str {
+    "Kiri's desktop window is not installed. Install the optional kiri-ui package \
+     (sudo apt install kiri-ui or sudo dnf install kiri-ui, or re-run install.sh \
+     with KIRI_UI=1; currently available for x86-64, or build packaging/arch/PKGBUILD on Arch), \
+     or use Kiri from the terminal"
+}
+
+#[cfg(any(all(target_os = "linux", not(feature = "window")), test))]
+fn missing_window_libs_message(missing: &[String]) -> String {
+    format!(
+        "Kiri's window needs GTK 3 and WebKitGTK 4.1 (missing: {}). \
+         Install libgtk-3-0 and libwebkit2gtk-4.1-0 (Debian/Ubuntu) or \
+         gtk3 and webkit2gtk4.1 (Fedora, or EPEL on RHEL/Rocky), or use Kiri from the terminal",
+        missing.join(", ")
+    )
+}
+
+/// `kiri star-prompt off|on`: kept in the window's settings (ui.json),
+/// as its Dismiss keeps it. Off never asks; on asks again once Kiri has been
+/// used enough (star.rs).
+#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "window"), windows))]
+fn star_prompt(on: bool) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let path = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Kiri").join("ui.json"));
+    #[cfg(not(windows))]
+    let path = ui::prefs_file();
+    let path = path.ok_or_else(|| std::io::Error::other("no folder for Kiri's settings"))?;
+    star::set_asked(&path, !on).map_err(|e| std::io::Error::other(format!("could not save {}: {e}", path.display())))?;
+    println!("{}", if on { "Kiri may ask for a star on GitHub once, after some use." } else { "Kiri won't ask for a star on GitHub." });
+    Ok(())
+}
+
 /// `kiri ui` on Linux: runs the package's window, or says why there is none.
 #[cfg(all(target_os = "linux", not(feature = "window")))]
 fn window(args: &[String]) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     if !std::path::Path::new(WINDOW).exists() {
-        return Err(std::io::Error::other(
-            "this Kiri has no window. It comes with the kiri package for x86-64 (Debian, Ubuntu, Fedora); \
-             kiri-lite and the ARM packages are the engine and CLI only",
-        ));
+        return Err(std::io::Error::other(missing_window_binary_message()));
+    }
+    if let Ok(out) = std::process::Command::new(WINDOW)
+        .env("LD_TRACE_LOADED_OBJECTS", "1")
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        let missing = missing_shared_libs(&String::from_utf8_lossy(&out.stdout));
+        if !missing.is_empty() {
+            return Err(std::io::Error::other(missing_window_libs_message(&missing)));
+        }
     }
     let mut cmd = std::process::Command::new(WINDOW);
     cmd.args(args);
@@ -746,6 +864,7 @@ mod tests {
                 "macOS help missing `kiri setup` flags:\n{help}"
             );
             assert!(help.contains("kiri update [--check]"), "macOS help missing `kiri update [--check]`:\n{help}");
+            assert!(help.contains("kiri update --when-away [on|off]"), "macOS help missing `kiri update --when-away`:\n{help}");
             assert!(!cmds.contains(&"bridge"), "macOS help must not list Linux-only `bridge`:\n{help}");
         }
         #[cfg(target_os = "linux")]
@@ -754,6 +873,7 @@ mod tests {
             assert!(cmds.contains(&"update"), "Linux help missing `update`:\n{help}");
             assert!(help.contains("kiri update --check"), "Linux help missing `kiri update --check`:\n{help}");
             assert!(!help.contains("kiri update [--check]"), "Linux help must not list macOS `kiri update [--check]`:\n{help}");
+            assert!(!help.contains("--when-away"), "Linux's package manager updates Kiri: no `--when-away`:\n{help}");
             for mac_cmd in ["setup", "vm", "import", "bench", "boot"] {
                 assert!(!cmds.contains(&mac_cmd), "Linux help must not list macOS-only `{mac_cmd}`:\n{help}");
             }
@@ -765,6 +885,7 @@ mod tests {
             }
             assert!(help.contains("kiri update --check"), "Windows help missing `kiri update --check`:\n{help}");
             assert!(!help.contains("kiri update [--check]"), "Windows help must not list macOS `kiri update [--check]`:\n{help}");
+            assert!(help.contains("kiri update --when-away [on|off]"), "Windows help missing `kiri update --when-away`:\n{help}");
             assert!(
                 help.contains("kiri import [desktop-linux] [--images] [--volumes] [--containers]"),
                 "Windows help missing `kiri import [desktop-linux] [--images] [--volumes] [--containers]`:\n{help}"
@@ -850,6 +971,8 @@ mod tests {
             vec!["update".to_owned(), "--check".to_owned()],
             vec!["update".to_owned(), "--help".to_owned()],
             vec!["update".to_owned(), "-h".to_owned()],
+            vec!["update".to_owned(), "--when-away".to_owned()],
+            vec!["update".to_owned(), "--when-away".to_owned(), "off".to_owned()],
         ] {
             assert!(matches!(Command::parse(&args), Some(Command::Update(_))), "expected Command::Update for {args:?}");
         }
@@ -891,6 +1014,21 @@ mod tests {
         );
         assert!(super::parse_ui_args(&s(&["--view"])).is_err());
         assert!(super::parse_ui_args(&s(&["--bogus"])).is_err());
+    }
+
+    /// `kiri star-prompt off|on`, on every system (Windows too, where the
+    /// window is kiri-win and `kiri ui` is not a command).
+    #[test]
+    fn star_prompt_switch_parses_on_every_system() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
+        assert_eq!(super::Command::parse(&s(&["star-prompt", "off"])), Some(super::Command::StarPrompt(false)));
+        assert_eq!(super::Command::parse(&s(&["star-prompt", "on"])), Some(super::Command::StarPrompt(true)));
+        for bad in [&["star-prompt"][..], &["star-prompt", "maybe"], &["star-prompt", "off", "--start"], &["star-prompt", "--help"]] {
+            assert_eq!(super::Command::parse(&s(bad)), Some(super::Command::StarPromptInvalid), "{bad:?}");
+        }
+        // Listed on every system: Windows' help names no `ui`, and this isn't one.
+        assert!(super::usage().contains("kiri star-prompt off|on"));
+        assert!(!super::usage().contains("--star-prompt"));
     }
 
     #[test]
@@ -1047,5 +1185,69 @@ mod tests {
             assert_eq!(super::forge_multicall_name(Some(no)), None, "{no}");
         }
         assert_eq!(super::forge_multicall_name(None), None);
+    }
+
+    #[test]
+    fn missing_window_libs_parses_ld_trace_and_formats_guidance() {
+        let resolved = "\
+\tlinux-vdso.so.1 (0x00007ffc35bf2000)\n\
+\tlibgtk-3.so.0 => /lib/x86_64-linux-gnu/libgtk-3.so.0 (0x00007f0b12000000)\n\
+\tlibwebkit2gtk-4.1.so.0 => /lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0 (0x00007f0b0e000000)\n\
+\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f0b0dc00000)\n\
+\t/lib64/ld-linux-x86-64.so.2 (0x00007f0b12800000)\n";
+        assert!(super::missing_shared_libs(resolved).is_empty());
+
+        let single = "\
+\tlinux-vdso.so.1 (0x00007ffc35bf2000)\n\
+\tlibgtk-3.so.0 => /lib64/libgtk-3.so.0 (0x00007f0b12000000)\n\
+\tlibwebkit2gtk-4.1.so.0 => not found\n\
+\tlibc.so.6 => /lib64/libc.so.6 (0x00007f0b0dc00000)\n";
+        assert_eq!(
+            super::missing_shared_libs(single),
+            vec!["libwebkit2gtk-4.1.so.0".to_owned()]
+        );
+        assert_eq!(
+            super::missing_window_libs_message(&["libwebkit2gtk-4.1.so.0".to_owned()]),
+            "Kiri's window needs GTK 3 and WebKitGTK 4.1 (missing: libwebkit2gtk-4.1.so.0). \
+             Install libgtk-3-0 and libwebkit2gtk-4.1-0 (Debian/Ubuntu) or \
+             gtk3 and webkit2gtk4.1 (Fedora, or EPEL on RHEL/Rocky), or use Kiri from the terminal"
+        );
+
+        let multiple_and_dupes = "\
+\tlinux-vdso.so.1 (0x00007ffc35bf2000)\r\n\
+  libgtk-3.so.0 => not found  \r\n\
+\tlibwebkit2gtk-4.1.so.0 => not found\n\
+\tlibgtk-3.so.0 => not found\n\
+\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f0b0dc00000)\n";
+        let missing = super::missing_shared_libs(multiple_and_dupes);
+        assert_eq!(
+            missing,
+            vec!["libgtk-3.so.0".to_owned(), "libwebkit2gtk-4.1.so.0".to_owned()]
+        );
+        assert_eq!(
+            super::missing_window_libs_message(&missing),
+            "Kiri's window needs GTK 3 and WebKitGTK 4.1 (missing: libgtk-3.so.0, libwebkit2gtk-4.1.so.0). \
+             Install libgtk-3-0 and libwebkit2gtk-4.1-0 (Debian/Ubuntu) or \
+             gtk3 and webkit2gtk4.1 (Fedora, or EPEL on RHEL/Rocky), or use Kiri from the terminal"
+        );
+
+        for junk in [
+            "",
+            "   \n\t\n",
+            "statically linked\n",
+            "\tlinux-vdso.so.1 (0x00007ffc35bf2000)\n\t/lib64/ld-linux-x86-64.so.2 (0x00007f0b12800000)\n",
+            "\t => not found\n\tlibfoo.so.1 => /opt/not found/libfoo.so.1 (0x1234)\n",
+        ] {
+            assert!(super::missing_shared_libs(junk).is_empty(), "unexpected match for {junk:?}");
+        }
+    }
+
+    #[test]
+    fn missing_window_binary_guides_kiri_ui_install() {
+        let msg = super::missing_window_binary_message();
+        assert!(msg.contains("kiri-ui"), "{msg}");
+        assert!(msg.contains("apt install kiri-ui"), "{msg}");
+        assert!(msg.contains("dnf install kiri-ui"), "{msg}");
+        assert!(msg.contains("KIRI_UI=1"), "{msg}");
     }
 }

@@ -89,13 +89,20 @@ impl Reference {
         // Only a real host[:port], clean repository path segments and a valid tag
         // or digest are accepted: a quote or a backslash in a name a `docker load`
         // archive supplies would close a string wherever it is written.
+        // Docker's grammar (`distribution/reference` `pathComponent`):
+        // `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`.
         let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+        let valid_sep = |sep: &str| {
+            matches!(sep, "." | "_" | "__") || (!sep.is_empty() && sep.bytes().all(|b| b == b'-'))
+        };
         let valid_seg = |s: &str| {
             s.as_bytes().first().is_some_and(|&b| alnum(b))
                 && s.as_bytes().last().is_some_and(|&b| alnum(b))
-                && s.bytes().all(|b| alnum(b) || b".-_".contains(&b))
+                && s.split(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+                    .filter(|sep| !sep.is_empty())
+                    .all(valid_sep)
         };
-        if crate::config::canonical(&registry).is_none() || repository.is_empty() || !repository.split('/').all(valid_seg) {
+        if crate::config::canonical(&registry).is_none() || !valid_host(&registry) || repository.is_empty() || !repository.split('/').all(valid_seg) {
             return Err(bad());
         }
         Ok(Reference { registry, repository, reference })
@@ -139,6 +146,40 @@ impl Reference {
         let sep = if self.is_digest() { '@' } else { ':' };
         format!("{repo}{sep}{}", self.reference)
     }
+}
+
+impl Reference {
+    /// The full form containerd stores: `docker.io/library/alpine:latest`.
+    pub fn full(&self) -> String {
+        let sep = if self.is_digest() { '@' } else { ':' };
+        format!("{}/{}{sep}{}", self.registry, self.repository, self.reference)
+    }
+
+    /// The repository with its registry: `docker.io/library/alpine`.
+    pub fn name(&self) -> String {
+        format!("{}/{}", self.registry, self.repository)
+    }
+}
+
+/// A registry host: DNS labels or a bracketed IPv6 address, and an optional port.
+fn valid_host(h: &str) -> bool {
+    let (host, port) = if let Some(rest) = h.strip_prefix('[') {
+        let Some((v6, after)) = rest.split_once(']') else { return false };
+        if v6.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        match after {
+            "" => return true,
+            p => ("x", p.strip_prefix(':').unwrap_or("-")),
+        }
+    } else {
+        match h.rsplit_once(':') {
+            Some((host, port)) => (host, port),
+            None => (h, "0"),
+        }
+    };
+    let label = |l: &str| !l.is_empty() && l.len() <= 63 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !l.starts_with('-') && !l.ends_with('-');
+    !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && host.split('.').all(label)
 }
 
 /// `localhost:5000`, `127.0.0.1:5000`, `[::1]:5000`: this machine by address
@@ -260,6 +301,43 @@ mod tests {
             &traversal,
         ] {
             assert!(Reference::parse(s).is_err(), "{s}");
+        }
+        // Paths and hosts that are not hosts.
+        for s in ["../../etc/passwd", "a/../b", "./x", "..x/y", "a..b/c", "host:port/x", "-h.io/x", "h.io/.x", "x_/y", "a/b:.tag", "[zz]:5000/x", &format!("a:{}", "t".repeat(129))] {
+            assert!(Reference::parse(s).is_err(), "{s}");
+        }
+        for s in ["a__b/c-d.e:1", "my-reg.io:5000/o/r:v1.2", "[::1]:5000/x", "localhost/x", "x---y", "127.0.0.1:5000/a"] {
+            assert!(Reference::parse(s).is_ok(), "{s}");
+        }
+    }
+
+    #[test]
+    fn path_separators_follow_docker_grammar() {
+        // Docker's path component: [a-z0-9]+ joined by one `.`, one `_`,
+        // `__` or a run of `-`; anything else is "invalid reference format".
+        for s in [
+            "my..app:1",
+            "a._b:1",
+            "a_.b:1",
+            "a___b:1",
+            "a-.b:1",
+            "a.-b:1",
+            "a-_b:1",
+            "owner/my..app",
+            "localhost:5000/a..b/c",
+        ] {
+            assert!(Reference::parse(s).is_err(), "{s}");
+        }
+        for s in [
+            "a.b",
+            "a_b",
+            "a__b",
+            "a-b",
+            "a---b",
+            "a.b_c__d-e--f",
+            "localhost:5000/a__b--c.d/x.y",
+        ] {
+            assert!(Reference::parse(s).is_ok(), "{s}");
         }
     }
 

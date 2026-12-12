@@ -36,12 +36,8 @@ pub fn run(args: &[String]) -> io::Result<()> {
 
     let mut guest = Guest::boot(&opts)?;
     let t = guest.timings;
-    let hello = guest.hello;
-    let latency = if pings > 0 {
-        Some(guest.ping(pings)?)
-    } else {
-        None
-    };
+    let hello = guest.hello.clone();
+    let latency = if pings > 0 { Some(guest.ping(pings)?) } else { None };
     let stopped = guest.shutdown();
 
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
