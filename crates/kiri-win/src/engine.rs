@@ -2177,7 +2177,7 @@ fn save_last_seen_at(path: &std::path::Path, now: u64) {
     all["lastSeen"] = now.into();
     if let Err(e) = crate::star::write(path, &all) {
         crate::serve::log(&format!("lastSeen: could not write {}: {e}", path.display()));
-    }>>>>>>> main
+    }
 }
 
 #[cfg(test)]

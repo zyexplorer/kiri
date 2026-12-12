@@ -31,15 +31,12 @@
     color-scheme: light;
   }
 }
-<<<<<<< HEAD
-=======
 :root[data-theme="light"] {
   --bg: #F5F7FA; --side: #EDF0F5; --panel: #FFFFFF; --raised: #F3F5F9; --line: #DDE3EB;
   --text: #0F1419; --muted: #5E6773; --faint: #8A929C; --row-hover: rgba(15, 20, 25, .035);
   --moss-text: #1E7A57; --sun-text: #8A6100; --red-text: #B42318; --ext-text: #6941C6;
   color-scheme: light;
 }
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 /* Type: four sizes, and nothing else (tests/ui/type.js checks). Small print,
    the base everything you read is set in, section headings, page titles.
    Values in code (IDs, commands, paths, env) sit half a step under the base,
@@ -246,11 +243,8 @@ nav .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 nav .count { margin-left: auto; font-size: var(--fs); color: var(--faint); font-variant-numeric: tabular-nums; }
 nav button > .beta, nav .count { flex: none; }
 nav button > .beta.gone { display: none; }
-<<<<<<< HEAD
 .beta { display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: var(--fs-small); font-weight: 600; line-height: 1.5; vertical-align: 2px; letter-spacing: .02em; }
 h2 .beta { vertical-align: 3px; }
-=======
-nav .count { margin-inline-start: auto; font-size: var(--fs); color: var(--faint); font-variant-numeric: tabular-nums; }
 /* "Kiri Forge is out": a small card one step under Builds, until it is closed for good (prefs.forgeOutClosed).
    Its badge and close button are the update card's. A sidebar too short for it shows it on one line (.slim),
    and one too short for that leaves it out (.out): fitForgeOut. */
@@ -279,7 +273,6 @@ nav .count { margin-inline-start: auto; font-size: var(--fs); color: var(--faint
 body.rail .forgeout { height: 31px; padding: 0; border: 0; background: none; justify-content: center; }
 body.rail .forgeout .tx, body.rail .forgeout .close { display: none; }
 body.rail .forgeout .ic { width: 26px; height: 26px; } body.rail .forgeout .ic svg { width: 15px; height: 15px; }
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 
 
 /* Projects: square cards, 10px gutters. auto-fill so a normal window gets ~4
@@ -1947,20 +1940,14 @@ td.repo-cell { max-width: 0; }
 .repo-line .path { min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .repo-line .copy { flex: none; }
 .col-image { width: 14%; } .col-state { width: 14%; }
-<<<<<<< HEAD
 @media (max-width: 1080px) { table:not(.pin) .col-created { display: none; } }
 /* Images' ID goes first, so Used by and the boxes' column fit beside the buttons.
    Pin tables keep every middle column and scroll sideways instead. */
 @media (max-width: 1160px) { table:not(.pin) .col-id { display: none; } }
-=======
-@media (max-width: 1080px) { .col-created { display: none; } }
-/* Images' ID goes first, so Used by and the boxes' column fit beside the buttons. */
-@media (max-width: 1160px) { .col-id { display: none; } }
 table[data-view="images"] :is(th, td).col-tag { padding-inline: 8px; }
 table[data-view="images"] :is(th, td).col-tight, table[data-view="images"] td.used { padding-inline: 7px; white-space: nowrap; }
 table[data-view="images"] td.actions { padding-inline: 8px 10px; }
 table[data-view="images"] tr.row td.actions .acts-row { padding-inline-start: 0; background: none; }
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 .acts-row { display: flex; justify-content: flex-end; gap: 6px; }
 /* Buttons keep their size: the column grows to them (fitColumns), they never squeeze. */
 td.actions .acts-row > * { flex: none; }
@@ -1978,12 +1965,8 @@ td.actions .acts-row > * { flex: none; }
 /* A spinner is the ring alone, never in a button's box. */
 .btn.ic.rolling { pointer-events: none; border-color: transparent; background: none; box-shadow: none; }
 .btn.ic.rolling svg { display: none; }
-<<<<<<< HEAD
-.btn.ic.rolling::after { content: ""; width: 13px; height: 13px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--sun) 25%, transparent); border-top-color: var(--sun-text); animation: spin .9s linear infinite; }
-=======
 .btn.more.rolling { font-size: 0em; gap: 0; color: transparent; }
 .btn:is(.ic, .more).rolling::after { content: ""; flex: none; box-sizing: border-box; width: 13px; height: 13px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--sun) 25%, transparent); border-top-color: var(--sun-text); animation: spin .9s linear infinite; }
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 /* Open, held in place but unusable: the row keeps its shape and the column doesn't jump. */
 .btn.ghost:disabled { opacity: .22; }
 /* A button for something managed elsewhere: dimmed, and a click goes there. */
@@ -2531,17 +2514,6 @@ button.st-chip { cursor: pointer; } button.st-chip:hover { border-color: color-m
 .toast.engine { display: grid; grid-template-columns: 46px 1fr; align-items: center; gap: 12px; padding: 10px 14px 10px 12px; width: 320px; max-width: none;
                 position: relative; overflow: hidden; border-color: color-mix(in srgb, var(--moss) 40%, var(--line)); animation: rise .22s cubic-bezier(.2, 1.4, .4, 1); }
 /* Room for the close at the top right, whatever the toast. */
-<<<<<<< HEAD
-.toast:has(> .tclose) { padding-right: 30px; }
-/* The star card, asked once: a sun star beside a short line, and two buttons. */
-.toast.star { display: grid; grid-template-columns: 26px 1fr; gap: 10px; padding: 10px 12px; width: 300px; max-width: none; animation: rise .22s cubic-bezier(.2, 1.4, .4, 1); }
-.toast.star .sic { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; color: var(--sun); background: color-mix(in srgb, var(--sun) 14%, var(--raised)); }
-.toast.star .sic svg { width: 14px; height: 14px; }
-.toast.star .txt { min-width: 0; font-size: var(--fs); line-height: 1.35; }
-.toast.star .txt b { display: block; font-weight: 600; }
-.toast.star .sub { color: var(--muted); font-weight: 400; }
-.toast.star .acts { display: flex; gap: 6px; margin-top: 8px; }
-=======
 .toast:has(> .tclose) { padding-inline-end: 30px; }
 /* The ask for a star on GitHub (starAsk): a card of its own where the toasts
    sit, shown only when nothing else is on screen. A small gold star, two lines,
@@ -2572,7 +2544,6 @@ button.st-chip { cursor: pointer; } button.st-chip:hover { border-color: color-m
 @keyframes starask-in { from { opacity: 0; transform: translateY(8px); } }
 @keyframes starask-pop { 0% { transform: scale(.5) rotate(-30deg); } 60% { transform: scale(1.2) rotate(8deg); } 100% { transform: none; } }
 @media (prefers-reduced-motion: reduce) { .starask, .starask.done .badge, .starask .spin { animation: none; } }
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 .toast.engine .yard { position: relative; width: 46px; height: 40px; }
 .toast.engine .yard i { position: absolute; left: 6px; bottom: 0; width: 34px; height: 10px; border-radius: 2px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line);
                         animation: relight .5s ease-out both; }
@@ -3774,8 +3745,6 @@ main { position: relative; }
 .statusbar .httoggle kbd { font: 500 var(--fs-small) var(--ui-font); color: var(--faint); }
 .statusbar .httoggle.on { color: var(--text); }
 #strip-term svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; width: 17px; height: 17px; }
-<<<<<<< HEAD
-=======
 .usb-note { margin: 14px 16px; font-size: var(--fs-small); max-width: 70ch; }
 .usb-row { cursor: pointer; }
 .usb-caret { flex: none; width: 16px; height: 16px; margin-block: 0; margin-inline: -6px -2px; padding: 0; display: grid; place-items: center; border: 0; background: none; color: var(--faint); cursor: pointer; border-radius: 4px; }
@@ -3862,7 +3831,6 @@ tr.usb-more > td { padding: 0; background: var(--panel); }
 [dir=rtl] .run-tip::after { transform: translateY(-50%) rotate(-135deg); }
 /* The same for arrows that are characters: Containers › web, a group's ▸, host → container. */
 [dir=rtl] :is(.crumb > span[aria-hidden], .sh-chev, tr.group .chev, .ctx-flow .arr, .port-row .arrow, .wn-arrow) { display: inline-block; transform: scaleX(-1); }
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 </style>
 <style>/*XTERM_CSS*/</style>
 </head>
@@ -3876,15 +3844,10 @@ tr.usb-more > td { padding: 0; background: var(--panel); }
   <button class="sb chev" id="nav-fwd" disabled><svg viewBox="0 0 256 256" data-ph="caret"></svg></button>
   <span class="drag"></span>
   <label class="gfind" id="gfind"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="M10.6 10.6L14 14"/></svg>
-<<<<<<< HEAD
-    <input id="gq" placeholder="Search containers, images…" spellcheck="false" autocomplete="off" role="combobox" aria-controls="pal" aria-expanded="false" data-i18n-aria="Search Kiri" aria-label="Search Kiri"><kbd id="gkbd">⌘K</kbd></label>
+    <input id="gq" placeholder="Search containers, images…" data-i18n-ph="Search containers, images…" spellcheck="false" autocomplete="off" role="combobox" aria-controls="pal" aria-expanded="false" data-i18n-aria="Search Kiri" data-i18n-label="Search Kiri" aria-label="Search Kiri"><kbd id="gkbd">⌘K</kbd></label>
   <button class="sb" id="strip-theme" title="Theme"><svg viewBox="0 0 256 256" aria-hidden="true"></svg></button>
-  <button class="sb" id="strip-settings" data-i18n-title="Settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 256 256" data-ph="gear"></svg></button>
-=======
-    <input id="gq" placeholder="Search containers, images…" data-i18n-ph="Search containers, images…" spellcheck="false" autocomplete="off" role="combobox" aria-controls="pal" aria-expanded="false" aria-label="Search Kiri" data-i18n-label="Search Kiri"><kbd id="gkbd">⌘K</kbd></label>
-  <button class="sb" id="strip-settings" aria-pressed="false" title="Settings" data-i18n-title="Settings" aria-label="Settings" data-i18n-label="Settings"><svg viewBox="0 0 256 256" data-ph="gear"></svg></button>
+  <button class="sb" id="strip-settings" aria-pressed="false" data-i18n-title="Settings" data-i18n-label="Settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 256 256" data-ph="gear"></svg></button>
   <button class="tacct" id="tacct" aria-haspopup="dialog" aria-expanded="false" title="Sign in" data-i18n-title="Sign in" aria-label="Account" data-i18n-label="Account"><svg viewBox="0 0 256 256" data-ph="user"></svg></button>
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 </header>
 
 <aside>
@@ -3900,12 +3863,8 @@ tr.usb-more > td { padding: 0; background: var(--panel); }
     <button data-view="networks"><svg class="i" viewBox="0 0 256 256" data-ph="network"></svg><span class="lbl" data-i18n="Networks">Networks</span><span class="count" id="n-networks">0</span></button>
     <button data-view="builds"><svg class="i" viewBox="0 0 256 256" data-ph="hammer"></svg><span class="lbl" data-i18n="Builds">Builds</span><span class="count" id="n-builds"></span></button>
   </nav>
-<<<<<<< HEAD
-  <div class="navlabel" id="k8s-label"><span data-i18n="Kubernetes">Kubernetes</span><button class="kwrench" id="k8s-settings" data-i18n-title="Kubernetes settings" aria-label="Kubernetes settings" title="Kubernetes settings"><svg class="i" viewBox="0 0 256 256" data-ph="wrench"></svg></button><span class="kside" id="k8s-side"></span></div>
-=======
   <div class="forgeout" id="forgeout" role="note" hidden></div>
-  <div class="navlabel" id="k8s-label">Kubernetes<button class="kwrench" id="k8s-settings" aria-label="Kubernetes settings" data-i18n-label="Kubernetes settings" title="Kubernetes settings" data-i18n-title="Kubernetes settings"><svg class="i" viewBox="0 0 256 256" data-ph="wrench"></svg></button><span class="kside" id="k8s-side"></span></div>
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
+  <div class="navlabel" id="k8s-label"><span data-i18n="Kubernetes">Kubernetes</span><button class="kwrench" id="k8s-settings" data-i18n-title="Kubernetes settings" data-i18n-label="Kubernetes settings" aria-label="Kubernetes settings" title="Kubernetes settings"><svg class="i" viewBox="0 0 256 256" data-ph="wrench"></svg></button><span class="kside" id="k8s-side"></span></div>
   <nav id="k8s-nav">
     <button data-view="pods"><svg class="i" viewBox="0 0 256 256" data-ph="pods"></svg><span class="lbl" data-i18n="Pods">Pods</span><span class="count" id="n-pods"></span></button>
     <button data-view="services"><svg class="i" viewBox="0 0 256 256" data-ph="services"></svg><span class="lbl" data-i18n="Services">Services</span><span class="count" id="n-services"></span></button>
@@ -3915,11 +3874,8 @@ tr.usb-more > td { padding: 0; background: var(--panel); }
     <button data-view="usb"><svg class="i" viewBox="0 0 256 256" data-ph="usb"></svg><span class="lbl" data-i18n="USB">USB</span><span class="count" id="n-usb"></span></button>
 
     <button data-view="share" class="shareonly"><svg class="i" viewBox="0 0 256 256" data-ph="globe"></svg><span class="lbl" data-i18n="Share">Share</span></button>
-<<<<<<< HEAD
     <button data-view="notes"><svg class="i" viewBox="0 0 256 256" data-ph="notepad"></svg><span class="lbl" data-i18n="Notes">Notes</span></button>
     <button data-view="settings"><svg class="i" viewBox="0 0 256 256" data-ph="gear"></svg><span class="lbl" data-i18n="Settings">Settings</span></button>
-=======
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
   </nav>
 
   <section class="vm">
@@ -5032,10 +4988,6 @@ function openDetailLogs(id) {
   if (!ui.containers.some((x) => x.Id === id)) { cmp.tab = "logs"; cmp.logs = null; return render(); }
   openDetail(id); setTab("logs");
 }
-<<<<<<< HEAD
-=======
-/* A container's section: Compose for a project's, Containers for the rest. Its page opens there. */
-const ctrHome = (c) => (c?.Labels?.["com.docker.compose.project"] ? "compose" : "containers");
 /* Each container's Terminal commands, kept while the window is open (capped at TERM_HISTORY_MAX) and pruned when the container is removed. */
 const TERM_HISTORY_MAX = 200;
 const termHistories = new Map();
@@ -5047,7 +4999,6 @@ function pruneTermHistories() {
     if (!keep.has(id)) termHistories.delete(id);
   }
 }
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 function openDetail(id) {
   const c = ui.containers.find((x) => x.Id === id);
   if (!c) return;
@@ -6406,11 +6357,6 @@ function buildAsk(engine) {
    it takes, and clearing its cache. Made on the first build, not before. */
 function builderPref() {
   const img = ui.builderImage, vol = ui.builderVolume;
-<<<<<<< HEAD
-  if (!img && !vol) return `<div class="pref"><span class="t">${tr("Kiri's builder")}</span><span class="d">${tr("Not set up yet. It's made on your first build, which downloads BuildKit (about 110 MB) once.")}</span></div>`;
-  const parts = [img ? `BuildKit ${size(img.Size)}` : "", vol ? tr("its build cache") : ""].filter(Boolean).join(tr(" and "));
-  return `<div class="pref"><span class="t">${tr("Kiri's builder")}</span><span class="d">${parts}${tr(". Not listed in Images or Volumes: it's docker build's machinery.")}</span>
-=======
   const { total: cacheBytes } = buildCacheSizes();
   if (!img && !vol && !(cacheBytes > 0)) return `<div class="pref"><span class="t">${tr("Kiri's builder")}</span><span class="d">${tr("Not set up yet. It's made on your first build, which downloads BuildKit (about 110 MB) once.")}</span></div>`;
   const hasCache = !!vol || cacheBytes > 0;
@@ -6419,7 +6365,6 @@ function builderPref() {
     : img ? tr("BuildKit {size}", { size: size(img.Size) })
     : cacheBytes > 0 ? tr("Build cache {size}", { size: size(cacheBytes) }) : tr("its build cache");
   return `<div class="pref"><span class="t">${tr("Kiri's builder")}</span><span class="d">${tr("{parts}. Not listed in Images or Volumes: it's docker build's machinery.", { parts })}</span>
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
     <button class="btn sm" data-buildprune${ui.bwPruning ? " disabled" : ""}>${ui.bwPruning ? tr("Clearing…") : tr("Clear build cache")}</button></div>`;
 }
 
@@ -8547,18 +8492,6 @@ $("content").addEventListener("input", (ev) => { if (ev.target.id === "cmp-find"
 /* i18n */ void [tr("Database"), tr("Cache"), tr("Queue"), tr("Proxy"), tr("Search"), tr("Storage"), tr("Metrics"), tr("Service"), tr("Web"), tr("Worker"), tr("Scheduler")];
 
 
-<<<<<<< HEAD
-=======
-// The ⋯ menu: the actions that don't need a button of their own.
-function closeMenu() {
-  const menu = document.querySelector(".menu");
-  if (menu?.id === "port-pop") menu.opener?.setAttribute("aria-expanded", "false");
-  // The status bar is drawn again every few seconds: its button by name, not the one that opened the menu.
-  if (menu?.id === "fb-menu") document.querySelector("[data-feedback]")?.setAttribute("aria-expanded", "false");
-  menu?.remove();
-}
-// A row's "+N": every published port, each to open or copy, and Change ports at the foot.
-// Its second press closes it.
 function openPortMenu(anchor, id) {
   if ($("port-pop")?.dataset.portid === id) return closeMenu();
   const c = ui.containers.find((x) => x.Id === id);
@@ -8586,80 +8519,6 @@ function openPortMenu(anchor, id) {
   menu.style.top = `${top / k}px`;
   menu.querySelector("button")?.focus();
 }
-function openMenu(button, id, project) {
-  closeMenu();
-  const c = ui.containers.find((x) => x.Id === id);
-  if (!c && !project) return;
-  // The project page's ⋯: there while it runs in part, for Stop all.
-  if (project && ui.view === "compose" && !button.dataset.gview) return showMenu(button, [[tr("Stop all"), `data-g="stop" data-project="${esc(project)}"`]]);
-  // A project's: Restart all and Remove project, as its list has them (LISTS[view].groupMenu).
-  if (project) {
-    const own = [[tr("Restart all"), `data-g="restart" data-project="${esc(project)}"`], [tr("Remove project"), `data-g="remove" data-project="${esc(project)}"`, "danger"]];
-    return showMenu(button, LISTS[button.dataset.gview]?.groupMenu?.(project, own) || own);
-  }
-  // Open lives here now that the row's first button is Restart.
-  const domain = c.State === "running" && c.Ports?.length ? localUrl(c, cname(c)) : "";
-  const open = [];
-  if (domain) open.push([tr("Open {addr}", { addr: esc(domain) }), `data-open="${esc(domain)}"`]);
-  if (c.State === "running") open.push([tr("Open in Terminal"), `data-terminal="${esc(cname(c))}"`]);
-  const mid = [[tr("Ports…"), `data-ports="${esc(id)}"`]];
-  if (c.State === "running") mid.push([tr("Pause"), `data-c="pause" data-id="${esc(id)}"`]);
-  if (c.State === "paused") mid.push([tr("Resume"), `data-c="unpause" data-id="${esc(id)}"`]);
-  // A row drawn without Remove (Compose) has none here either; one of a project's can show its service in the file.
-  if (button.dataset.mfile != null && cmpProject(button.dataset.mfile)?.error !== CMP_NO_COMPOSE_FILE) mid.push([tr("Show in compose file"), `data-mfile="${esc(button.dataset.mfile)}" data-svc="${esc(button.dataset.svc || "")}"`]);
-  // kiri-k8s goes with Kubernetes, in Settings, not from here.
-  const danger = !isKiriK8s(c) && button.dataset.noremove == null ? [[tr("Remove"), `data-c="remove" data-id="${esc(id)}"`, "danger"]] : [];
-  const items = [open, mid, danger].filter((g) => g.length).flatMap((g, gi) => g.map(([label, attrs, cls], ii) => [label, attrs, [cls, gi && !ii ? "tm-sep" : ""].filter(Boolean).join(" ")]));
-  showMenu(button, items);
-}
-function showMenu(button, items) {
-  const menu = document.createElement("div");
-  menu.className = "menu";
-  menu.setAttribute("role", "menu");
-  menu.innerHTML = items.map(([label, attrs, cls]) => `<button role="menuitem" class="${cls || ""}" ${attrs}>${label}</button>`).join("");
-  menu.opener = button;
-  document.body.append(menu);
-  // The text size zooms the page, so the button's place on screen and the
-  // menu's left/top are in different units: k screen pixels per page pixel,
-  // measured off the menu itself.
-  const r = button.getBoundingClientRect();
-  const k = menu.getBoundingClientRect().width / menu.offsetWidth || 1;
-  const w = menu.offsetWidth * k, h = menu.offsetHeight * k;
-  // Its far edge under the button's: the right one, or the left one right to left.
-  const left = rtl() ? Math.max(8, Math.min(r.left, innerWidth - w - 8)) : Math.max(8, r.right - w), top = r.bottom + 4 + h > innerHeight ? r.top - h - 4 : r.bottom + 4;
-  menu.style.left = `${left / k}px`;
-  menu.style.top = `${top / k}px`;
-  menu.querySelector("button")?.focus();
-}
-document.addEventListener("click", (ev) => {
-  const item = ev.target.closest(".menu button");
-  if (item) {
-    if (item.dataset.copy != null) { send("copy", { name: item.dataset.copy }); copiedBtn(item); return; }
-    if (item.dataset.open) send("open", { name: item.dataset.open });
-    else if (item.dataset.terminal) send("terminal", { name: item.dataset.terminal });
-    else if (item.dataset.ports) openPorts(item.dataset.ports);
-    else if (item.dataset.c) containerAction(item.dataset.c, item.dataset.id);
-    else if (item.dataset.g) projectAsk(item.dataset.project, item.dataset.g);
-    else composeClick((q) => item.closest(q));
-    return closeMenu();
-  }
-  // The ⋯ button and a Share button with a choice open their own menu.
-  if (!ev.target.closest("[data-more], [data-gmore], [data-smore], [data-ksh], [data-portmore], [data-feedback]")) closeMenu();
-});
-document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape") {
-    // Back to the ⋯ that opened it (drawn again since: the same project's).
-    const b = document.querySelector(".menu")?.opener, g = b?.dataset.gmore;
-    closeMenu(); document.querySelector(".scrim")?.remove();
-    (b?.isConnected ? b : g != null ? document.querySelector(`[data-gmore="${CSS.escape(g)}"]`) : b?.dataset.feedback != null ? document.querySelector("[data-feedback]") : null)?.focus();
-  }
-  // Arrows, Home and End move between the ⋯ menu's items, round from the last to the first.
-  const bs = [...(document.querySelector(".menu")?.querySelectorAll("button:not(:disabled)") || [])], i = bs.indexOf(document.activeElement), d = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
-  if (i < 0 || !(d || ev.key === "Home" || ev.key === "End")) return;
-  ev.preventDefault(); bs[ev.key === "Home" ? 0 : ev.key === "End" ? bs.length - 1 : (i + d + bs.length) % bs.length].focus();
-});
-$("content").addEventListener("scroll", closeMenu);
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 /* Opening or closing a group keeps its header row where it was, under the
    pointer. Closing one near the end of the list leaves less to scroll, so the
    browser would pull the list down and the header away from the pointer;
@@ -11837,7 +11696,11 @@ function containerRow(c, member = false, o = {}) {
 
 /* The ⋯ menu: the actions that don't need a button of their own. */
 function closeMenu() {
-  document.querySelector(".menu")?.remove();
+  const menu = document.querySelector(".menu");
+  if (menu?.id === "port-pop") menu.opener?.setAttribute("aria-expanded", "false");
+  // The status bar is drawn again every few seconds: its button by name, not the one that opened the menu.
+  if (menu?.id === "fb-menu") document.querySelector("[data-feedback]")?.setAttribute("aria-expanded", "false");
+  menu?.remove();
 }
 function openMenu(button, id, project) {
   closeMenu();
@@ -11850,6 +11713,7 @@ function openMenu(button, id, project) {
   // Open lives here now that the row's first button is Restart.
   const domain = c.State === "running" && c.Ports?.length ? localUrl(c, cname(c)) : "";
   if (domain) items.unshift([`${tr("Open")} ${esc(domain)}`, `data-open="${esc(domain)}"`]);
+  if (c.State === "running") items.push(["Open in Terminal", `data-terminal="${esc(cname(c))}"`]);
   if (c.State === "running") items.push(["Pause", `data-c="pause" data-id="${id}"`]);
   if (c.State === "paused") items.push(["Resume", `data-c="unpause" data-id="${id}"`]);
   // Running/paused can't be removed (docker rm); kiri-k8s goes in Settings.
@@ -11862,6 +11726,7 @@ function showMenu(button, items) {
   menu.className = "menu";
   menu.setAttribute("role", "menu");
   menu.innerHTML = items.map(([label, attrs, cls]) => `<button role="menuitem" class="${cls || ""}" ${attrs}>${tr(label)}</button>`).join("");
+  menu.opener = button;
   document.body.append(menu);
   // The text size zooms the page, so the button's place on screen and the
   // menu's left/top are in different units: k screen pixels per page pixel,
@@ -11869,7 +11734,7 @@ function showMenu(button, items) {
   const r = button.getBoundingClientRect();
   const k = menu.getBoundingClientRect().width / menu.offsetWidth || 1;
   const w = menu.offsetWidth * k, h = menu.offsetHeight * k;
-  const left = Math.max(8, r.right - w), top = r.bottom + 4 + h > innerHeight ? r.top - h - 4 : r.bottom + 4;
+  const left = rtl() ? Math.max(8, Math.min(r.left, innerWidth - w - 8)) : Math.max(8, r.right - w), top = r.bottom + 4 + h > innerHeight ? r.top - h - 4 : r.bottom + 4;
   menu.style.left = `${left / k}px`;
   menu.style.top = `${top / k}px`;
   menu.querySelector("button")?.focus();
@@ -11903,16 +11768,30 @@ document.addEventListener("click", (ev) => {
   if (item) {
     // Tab / tree menu items bind their own click handlers.
     if (item.dataset.projtabmenu || item.dataset.projtreemenu) return;
+    if (item.dataset.copy != null) { send("copy", { name: item.dataset.copy }); copiedBtn(item); return; }
     if (item.dataset.langPick) setPref("lang", item.dataset.langPick);
+    else if (item.dataset.open) send("open", { name: item.dataset.open });
+    else if (item.dataset.terminal) send("terminal", { name: item.dataset.terminal });
     else if (item.dataset.ports) openPorts(item.dataset.ports);
     else if (item.dataset.c) containerAction(item.dataset.c, item.dataset.id);
     else if (item.dataset.g) projectAsk(item.dataset.project, item.dataset.g);
     else composeClick((q) => item.closest(q));
     return closeMenu();
   }
-  if (!ev.target.closest("[data-more], [data-gmore], [data-smore], [data-ksh], #pref-lang")) closeMenu();
+  if (!ev.target.closest("[data-more], [data-gmore], [data-smore], [data-ksh], [data-portmore], [data-feedback], #pref-lang")) closeMenu();
 });
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { closeMenu(); document.querySelector(".scrim")?.remove(); } });
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") {
+    const b = document.querySelector(".menu")?.opener, g = b?.dataset.gmore;
+    closeMenu(); document.querySelector(".scrim")?.remove();
+    (b?.isConnected ? b : g != null ? document.querySelector(`[data-gmore="${CSS.escape(g)}"]`) : b?.dataset.feedback != null ? document.querySelector("[data-feedback]") : null)?.focus();
+    return;
+  }
+  const bs = [...(document.querySelector(".menu")?.querySelectorAll("button:not(:disabled)") || [])], i = bs.indexOf(document.activeElement), d = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
+  if (i < 0 || !(d || ev.key === "Home" || ev.key === "End")) return;
+  ev.preventDefault();
+  bs[ev.key === "Home" ? 0 : ev.key === "End" ? bs.length - 1 : (i + d + bs.length) % bs.length].focus();
+});
 $("content").addEventListener("scroll", closeMenu);
 
 /* The size of the container's image, from the image list. */
@@ -12288,7 +12167,27 @@ function removeImage(name) {
   confirmRemove(tr("Remove {name}?", { name: esc(name) }), tr("You can pull it again later."), "Remove", () => send("rmi", { name }));
 }
 
-<<<<<<< HEAD
+function imageRow(i, lit, member = false) {
+  const name = imgKey(i);
+  const [repo, tag] = untagged(i) ? ["<none>", ""] : split(name);
+  const picked = ui.picked && (i.RepoTags || []).some((t) => t === ui.picked || t === `${ui.picked}:latest`);
+  const repoCopy = untagged(i) ? "" : `<button class="copy" data-copy="${esc(name)}" title="${tr("Copy image:tag")}" aria-label="${tr("Copy image:tag")}"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH.copy}"/></svg></button>`;
+  return `<tr class="row${member ? " member" : ""}${picked ? " picked" : ""}${chosen("images", i)}" data-rowopen="img" data-key="${esc(name)}"${pickAt("images", i)}>
+      ${pickCell("images", i)}<td class="clip"><div class="name" data-img="${esc(name)}" title="${esc(repo)}">${member ? `<span class="tree${member === "last" ? " last" : ""}" aria-hidden="true"></span>` : ""}${tile(i.icon)}<div><span class="link">${esc(repo)}</span>${repoCopy}</div></div></td>
+      <td class="clip col-tag">${untagged(i) ? `<span class="tag none">${tr("untagged")}</span>` : tagPill(tag)}</td>
+      ${usedCell(i, lit)}
+      <td class="mono muted col-id col-tight"><span class="sel">${esc(short(i.Id))}</span>${copyBtn(i.Id, "image ID")}</td>
+      <td class="r num col-tight">${size(i.Size)}</td>
+      <td class="muted col-created col-tight">${i.Created > 0 ? ago(i.Created) : ""}</td>
+      <td class="muted col-tight">${i.Pulled ? ago(i.Pulled) : ""}</td>
+      <td class="actions"><div class="acts-row">
+        ${runBtn(name, true)}
+        ${ibtn("pull", "Pull", `data-pull="${esc(name)}" ${pulling(name) || untagged(i) ? "disabled" : ""}`)}
+        ${imgExportBtn(name)}
+        ${imgNoteBtn(name)}
+        ${imgRemoveBtn(name, i)}
+      </div></td></tr>`;
+}
 function usedBrief(i, lit) {
   const users = usersOf(i), n = users.length, by = { running: 0, stopped: 0, failed: 0 };
   for (const c of users) by[ctrState(c)]++;
@@ -12405,78 +12304,17 @@ function pullCard(p) {
     <div class="gacts">${acts}</div>
   </div>`;
 }
-=======
-function imageRow(i, lit, member = false) {
-  const name = imgKey(i);
-  const [repo, tag] = untagged(i) ? ["<none>", ""] : split(name);
-  const picked = ui.picked && (i.RepoTags || []).some((t) => t === ui.picked || t === `${ui.picked}:latest`);
-  return `<tr class="row${member ? " member" : ""}${picked ? " picked" : ""}${chosen("images", i)}" data-rowopen="img" data-key="${esc(name)}"${pickAt("images", i)}>
-      ${pickCell("images", i)}<td class="clip"><div class="name" data-img="${esc(name)}" title="${esc(repo)}">${member ? `<span class="tree${member === "last" ? " last" : ""}" aria-hidden="true"></span>` : ""}${tile(i.icon)}<div><span class="link">${esc(repo)}</span></div></div></td>
-      <td class="clip col-tag">${untagged(i) ? `<span class="tag none">${tr("untagged")}</span>` : tagPill(tag)}</td>
-      ${usedCell(i, lit)}
-      <td class="mono muted col-id col-tight"><span class="sel">${esc(short(i.Id))}</span>${copyBtn(i.Id, tr("image ID"))}</td>
-      <td class="r num col-tight">${size(i.Size)}</td>
-      <td class="muted col-created col-tight">${i.Created > 0 ? ago(i.Created) : ""}</td>
-      <td class="muted col-tight">${i.Pulled ? ago(i.Pulled) : ""}</td>
-      <td class="actions"><div class="acts-row">
-        ${runBtn(name, true)}
-        ${ibtn("pull", tr("Pull"), `data-pull="${esc(name)}" ${pulling(name) || untagged(i) ? "disabled" : ""}`)}
-        ${ibtn("trash", tr("Remove"), `data-rmi="${esc(name)}"`, "danger")}
-      </div></td></tr>`;
-}
-
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 function renderImages() {
   // A finished pull's row stays until the list has its image.
   for (const [n, p] of ui.pulls) if (p.phase === "done" && (ui.images.some((i) => i.RepoTags?.includes(n)) || Date.now() - p.end > 5000)) ui.pulls.delete(n);
   const items = sortBy(listed("images"), "images", IMAGE_SORT), pulls = [...ui.pulls.values()].reverse();
   if (!kept("images").length && !pulls.length) return renderEmpty("images");
   if (!items.length && !pulls.length) return noMatch();
-<<<<<<< HEAD
   const lit = { n: 0 };
   if (listLayout("images") === "grid") {
     morph($("content"), `<div class="ggrid-wrap" data-view="images" tabindex="0">${gridSelectBar("images")}<div class="ggrid">${pulls.map(pullCard).join("")}${items.map((i) => imageCard(i, lit)).join("")}</div></div>`);
     return;
   }
-  const rows = pulls.map(pullRow);
-  for (const i of items) {
-    const name = imgKey(i);
-    const [repo, tag] = untagged(i) ? ["<none>", ""] : split(name);
-    const label = untagged(i) ? short(i.Id) : repoName(repo);
-    const picked = ui.picked && (i.RepoTags || []).some((t) => t === ui.picked || t === `${ui.picked}:latest`);
-    const repoCopy = untagged(i) ? "" : `<button class="copy" data-copy="${esc(name)}" title="${tr("Copy image:tag")}" aria-label="${tr("Copy image:tag")}"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH.copy}"/></svg></button>`;
-    // Name + Repository open the page; every other cell toggles the pick.
-    const repoCell = untagged(i)
-      ? `<td class="clip mono muted">—</td>`
-      : `<td class="clip repo-cell mono muted" data-img="${esc(name)}"><div class="repo-line" title="${esc(repo)}"><span class="path">${esc(repo)}</span>${repoCopy}</div></td>`;
-    rows.push(`<tr class="row${picked ? " picked" : ""}${chosen("images", i)}" data-imgrow data-key="${esc(name)}"${pickAt("images", i)}>
-      ${pickCell("images", i)}<td class="clip" data-img="${esc(name)}"><div class="name" title="${esc(name)}">${tile(i.icon)}<div><span class="link">${esc(label)}</span></div></div></td>
-      ${repoCell}
-      <td class="clip">${untagged(i) ? `<span class="tag none">${tr("untagged")}</span>` : tagPill(tag)}</td>
-      ${usedCell(i, lit)}
-      <td class="mono muted col-id"><span class="sel">${esc(short(i.Id))}</span>${copyBtn(i.Id, "image ID")}</td>
-      <td class="r num">${size(i.Size)}</td>
-      <td class="muted col-created">${i.Created > 0 ? ago(i.Created) : ""}</td>
-      <td class="muted">${i.Pulled ? ago(i.Pulled) : ""}</td>
-      <td class="actions"><div class="acts-row">
-        ${runBtn(name, true)}
-        ${ibtn("pull", "Pull", `data-pull="${esc(name)}" ${pulling(name) || untagged(i) ? "disabled" : ""}`)}
-        ${imgExportBtn(name)}
-        ${imgNoteBtn(name)}
-        ${imgRemoveBtn(name, i)}
-      </div></td></tr>`);
-  }
-  // Pin checkbox/Name/Actions; middle columns keep preferred widths and scroll.
-  table([
-    ["Name", "", "name", { share: 1.2, min: 140, pref: 160 }],
-    ["Repository", "", "repo", { share: 2.4, min: 220, pref: 280 }],
-    ["Tag", "", "tag", { share: 1.1, min: 120, pref: 140 }],
-    ["Used by", "", "used", { share: 1.3, min: 140, pref: 160 }],
-    ["ID", "col-id", "id", { share: 0.9, min: 120, pref: 130 }],
-    ["Size", "r", "size", { share: 0.7, min: 90, pref: 100 }],
-    ["Created", "col-created", "created", { share: 0.9, min: 100, pref: 110 }],
-    ["Pulled", "", "pulled", { share: 0.9, min: 100, pref: 110 }],
-=======
   const byRepo = new Map();
   for (const i of items) {
     if (untagged(i)) continue;
@@ -12484,7 +12322,7 @@ function renderImages() {
     if (!byRepo.has(repo)) byRepo.set(repo, []);
     byRepo.get(repo).push(i);
   }
-  const rows = pulls.map(pullRow), lit = { n: 0 }, seenRepo = new Set();
+  const rows = pulls.map(pullRow), seenRepo = new Set();
   for (const i of items) {
     const repo = untagged(i) ? "" : split(imgKey(i))[0];
     const members = repo ? byRepo.get(repo) : null;
@@ -12511,7 +12349,6 @@ function renderImages() {
     [tr("Size"), "r col-tight", "size", { share: 0.3, fit: "999.9 MB" }],
     [tr("Created"), "col-created col-tight", "created", { share: 0.4, fit: agoSample }],
     [tr("Pulled"), "col-tight", "pulled", { share: 0.4, fit: agoSample }],
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
   ], rows, "images");
 }
 
@@ -12864,12 +12701,7 @@ function renderBuilds() {
   }
   detailEl._html = detailHtml;
   detailEl._stateKey = stateKey;
-<<<<<<< HEAD
-  detailEl._buildId = selId;
-
-=======
   detailEl._buildId = selKey;
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 }
 
 function buildDetail() {
@@ -13282,11 +13114,7 @@ function renderStatus() {
       : `<span class="sep">·</span><span class="num" title="${esc(memTitle())}">${mem}</span>`) : "",
     k8s ? `<span class="sep">·</span><span class="item"><svg class="k8s" viewBox="0 0 24 24" aria-hidden="true"><path d="${K8S_LOGO}"/></svg>Kubernetes ${esc(k8sVersion)}</span>` : "",
     ctxStatusItem(),
-<<<<<<< HEAD
-    `<span class="sep">·</span><button class="item" data-open-site="${FEEDBACK_URL}" title="${tr("Feedback")}"><svg class="i" viewBox="0 0 256 256"><path d="${PH.chatdots}"/></svg>${tr("Feedback")}</button>`,
-=======
     `<span class="sep">·</span><button class="item" data-feedback aria-haspopup="menu" aria-expanded="${$("fb-menu") ? "true" : "false"}"><svg class="i" viewBox="0 0 256 256"><path d="${PH.chatdots}"/></svg>${tr("Feedback")}</button>`,
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
   ];
   setHTML(sb, parts.join(""));
   mirrorsFieldRestore(mirrorsSnap);
@@ -13465,14 +13293,8 @@ function renderUpdate() {
       ${btn(u.error ? tr("Try again") : tr("Download"), 'data-upd="download"', "primary")}
       ${u.snoozing ? `<span class="snooze">${btn(tr("Tomorrow"), 'data-upd="snooze1"')}${btn(tr("In a week"), 'data-upd="snooze7"')}</span>` : btn(tr("Snooze ▾"), 'data-upd="snooze" aria-haspopup="true"')}
       <button class="skip" data-upd="skip">${tr("Skip this version")}</button></div>${dual}`);
-<<<<<<< HEAD
-
-  } else if (u && !u.hidden && u.phase === "ready") {
-    el.innerHTML = card("ok", tr("Kiri {version} is ready to install", { version: u.version }), tr("Restart Kiri to finish. Running containers stop, and those with a restart policy start again.") + (u.error ? `<div class="err">${esc(u.error)}</div>` : ""), "", `<div class="row">${btn("Restart now", 'data-upd="restart"', "primary")}${btn("Later", 'data-upd="later"')}</div>
-=======
   } else if (u && !u.hidden && u.phase === "ready" && !u.gate) {
     el.innerHTML = card("ok", tr("Kiri {version} is ready to install", { version: u.version }), tr("Restart Kiri to finish. Running containers stop, and those with a restart policy start again.") + (u.error ? `<div class="err">${esc(u.error)}</div>` : ""), "", `<div class="row">${btn(tr("Restart now"), 'data-upd="restart"', "primary")}${btn(tr("Later"), 'data-upd="later"')}</div>
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
       <div class="foot">${tr("Later installs it when you quit Kiri.")}</div>`);
   } else if (ui.engineStale && !ui.staleHidden && (!u || u.hidden || u.phase === "downloading")) {
     el.innerHTML = card("up", tr("Finish updating to Kiri {version}", { version: ui.status?.version || "" }), tr("The engine still runs {version}. Restarting it stops running containers, and those with a restart policy start again.", { version: esc(ui.engineStale) }), "", `<div class="row">${btn(tr("Restart engine"), 'data-upd="engine"', "primary")}${btn(tr("Later"), 'data-upd="enginelater"')}</div>`);
@@ -13914,15 +13736,10 @@ function render() {
   // The strip's search narrows the list on screen; it names what it searches.
   paintSearchPlaceholder();
   // A connection's pane belongs to the Share view; any other view takes the page back.
-<<<<<<< HEAD
-  if (v !== "share") { $("sh-pane")?.remove(); $("content").hidden = false; }
+  if (v !== "share") { $("sh-pane")?.remove(); $("content").hidden = false; shPwClose(); }
   // renderSettings snaps/restores the daemon.json editor itself; a leftover
   // mirrorsSnap here was never defined in this scope and broke every Settings open.
   if (v === "settings") { renderSettings(); return; }
-=======
-  if (v !== "share") { $("sh-pane")?.remove(); $("content").hidden = false; shPwClose(); }
-  if (v === "settings") return renderSettings();
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
   if (v === "share") return renderShare();
   if (v === "notes") return renderNotes();
   if (v === "projects") return renderProjects();
@@ -14221,11 +14038,6 @@ function runSay(id) {
   w.said = true;
   if (ui.view === "images") render();
   if (!runTip(w.image, w.text, id)) toast("ok", w.text, null, id);
-<<<<<<< HEAD
-  const c = ui.containers.find((x) => x.Id === id);
-  if (c) starMoment(`Kiri started ${cname(c)}${w.ms ? ` in ${w.ms < 1000 ? `${w.ms} ms` : `${(w.ms / 1000).toFixed(1)} s`}` : ""}.`);
-=======
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 }
 function runWatchCheck() {
   for (const [id, w] of ui.runWatch) {
@@ -15143,17 +14955,6 @@ function starTry() {
 }
 function starShow() {
   const el = document.createElement("div");
-<<<<<<< HEAD
-  el.className = "toast star"; el.setAttribute("role", "status");
-  el.innerHTML = `<span class="sic">${STAR_IC}</span><div class="txt"><b></b><span class="sub">${tr("If Kiri's useful, a star on GitHub helps others find it.")}</span>
-    <div class="acts">${btn("★ Star on GitHub", "data-star", "primary")}${btn("Not now", "data-starx", "ghost")}</div></div>`;
-  el.querySelector("b").textContent = text;
-  const go = () => { el.classList.add("leaving"); setTimeout(() => el.remove(), 200); };
-  closable(el, go);
-  el.querySelector("[data-star]").addEventListener("click", () => { send("open", { name: STAR_URL }); go(); });
-  el.querySelector("[data-starx]").addEventListener("click", go);
-  $("toasts").append(el);
-=======
   el.className = "starask";
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-label", tr("Star Kiri on GitHub"));
@@ -15164,7 +14965,6 @@ function starShow() {
   // unhidden, or shown by a class or a style.
   star.watch = new MutationObserver(() => { if (star.el && starBusy()) starAway(); });
   star.watch.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "style"] });
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 }
 function starDraw() {
   const el = star.el, st = star.state, thanks = st === "done" || st === "opened";
@@ -15256,11 +15056,7 @@ function starCheck() {
   const up = new Set(ui.containers.filter((c) => c.State === "running" && !isKiriK8s(c)).map((c) => c.Id));
   const fresh = starUp ? [...up].filter((x) => !starUp.has(x)) : [];
   starUp = up;
-<<<<<<< HEAD
-  if (id) setTimeout(() => { const c = ui.containers.find((x) => x.Id === id); if (c?.State === "running" && !ui.runWatch.has(id)) starMoment(`Kiri started ${cname(c)}.`); }, RUN_SAY);
-=======
   if (prefsIn && !star.answered) for (const _ of fresh) send("star", { action: "start" });
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 }
 
 /* After a remove: the box is hoisted off the stack, with the space it gave back. */
@@ -15662,19 +15458,14 @@ window.kiri = {
         if (ui.view === "volumes") render();
         break;
       case "pull": pullEvent(e); break;
-<<<<<<< HEAD
       case "composeprojects": case "composefile": case "composeplan": case "composeapply": case "composelogs": case "composeforget": case "composecancel": case "composerestore": case "composeaction": case "composeopened": case "composerestored": cmpEvent(e); break;
       case "projects": case "project": case "projectremoved": case "projecttree": case "projectrun": case "projectexported":
       case "projectfile": case "projectfilesaved": projEvent(e); break;
-      case "buildpruned": ui.bwPruning = false; toast(e.error ? "error" : "ok", e.error ? tr("Couldn't clear the build cache: {error}", { error: trErr(e.error) }) : (e.freed ? tr("Build cache cleared: freed {size}", { size: size(e.freed) }) : tr("Build cache cleared"))); if (ui.view === "settings") render(); break;
-=======
-      case "composeprojects": case "composefile": case "composeplan": case "composelogs": case "composeapply": case "composeopened": case "composerestored": case "composeaction": cmpEvent(e); break;
       case "usb": usbList(e); break;
       case "usbdone": usbDone(e); break;
       case "plugins": case "plugin-result": case "plugin-notice": case "plugin-refresh": case "plugin-prompt": case "plugin-activity": case "plugin-settings-error": case "plugin-catalog":
         window.KIRI_PLUGINS?.onEvent(e); break;
-      case "buildpruned": ui.bwPruning = false; send("diskusage"); toast(e.error ? "error" : "ok", e.error ? tr("Couldn't clear the build cache: {error}", { error: e.error }) : e.freed ? tr("Build cache cleared: freed {size}", { size: size(e.freed) }) : tr("Build cache cleared")); if (ui.view === "settings") render(); break;
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
+      case "buildpruned": ui.bwPruning = false; send("diskusage"); toast(e.error ? "error" : "ok", e.error ? tr("Couldn't clear the build cache: {error}", { error: trErr(e.error) }) : (e.freed ? tr("Build cache cleared: freed {size}", { size: size(e.freed) }) : tr("Build cache cleared"))); if (ui.view === "settings") render(); break;
       case "hub":
         (e.kind === "search" ? pp.search : pp.tags).set(e.key, e.error ? { error: e.error } : { items: e.items || [] });
         if (pp.open && pp.mode === "search" && e.kind === "search") ppList();
@@ -15730,10 +15521,6 @@ window.kiri = {
         // The image just pulled stays picked out in the list until the next pull.
         // The list stays where it was: the tint marks the row, without a jump to it.
         ui.picked = e.name; pulledToast(e);
-<<<<<<< HEAD
-        starMoment(`Pulled ${e.name} in ${e.ms < 1000 ? `${e.ms} ms` : `${(e.ms / 1000).toFixed(1)} s`}.`);
-=======
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
         if (ui.view === "images") render();
         break;
       case "removed": if (!batchHas("images", e.name)) removedToast(e); break;
@@ -15744,13 +15531,8 @@ window.kiri = {
       case "vmrestarted": if (e.ok) { ui.resSaved = false; ui.vmNetSaved = false; } if (ui.restarting?.kind === "vm") stopRestartOverlay(); if (ui.view === "settings") render(); break;
       case "enginerestarted": if (ui.restarting?.kind === "engine") stopRestartOverlay(); if (!e.error) engineToast(e); break;
       case "view": if (empty[e.view] || e.view === "settings") show(e.view); break;
-<<<<<<< HEAD
-      case "prefs": Object.assign(prefs, e.prefs || {}); prefsIn = true; applyPrefs(); render(); paintEngine(); renderStatus(); break;
-      case "starprompt": starCard("Kiri started your container."); break;
-=======
       case "prefs": { const was = prefs.lang; Object.assign(prefs, e.prefs || {}); const first = !prefsIn; prefsIn = true; if (prefs.lang !== was) relang(); applyPrefs(); render(); paintEngine(); renderStatus(); if (first) starUse(); break; }
       case "star": if (e.ask) starAsked(e); else if ("starred" in e) starStarred(!!e.starred); break;
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
       case "domains": ui.suffix = e.suffix; ui.domainsOn = e.on; ui.https = !!e.https; render(); break;
       case "welcome": welcome(); break;
       case "onboarding": onboarding(e); break;
@@ -15931,12 +15713,8 @@ window.kiri = {
       }
       case "scanhistory": { const x = ui.scans.get(e.name) || {}; x.history = e.scans || []; x.histErr = e.error || null; ui.scans.set(e.name, x); rerenderScan(); break; }
       case "imagelayers": if (ui.imgd?.name === e.name) { ui.imgd.layers = e; if (ui.view === "images") render(); } break;
-<<<<<<< HEAD
       case "imgnotes": ui.imgNotes = new Set(e.names || []); if (ui.view === "images") render(); break;
       case "imgnote": imgNoteApply(e.name, e.body || "", !!e.saved); break;
-      case "buildlayers": if (ui.bl.sel?.id === e.id) { ui.bl.layers = e; if (ui.view === "builds") renderBuilds(); } break;
-      case "build": if (ui.bl.asking === e.id) ui.bl.asking = null; if (ui.bl.sel?.id === e.id) { ui.bl.d = e; if (ui.view === "builds") renderBuilds(); } break;
-=======
       case "buildlayers": if (ui.bl.sel?.id === e.id && (!e.source || (ui.bl.sel?.source || "") === e.source)) {
         if (e.status && blKind(e.status) === "run" && blKind(ui.bl.sel.status) !== "run") break;
         ui.bl.layers = e; if (ui.view === "builds") renderBuilds();
@@ -15945,7 +15723,6 @@ window.kiri = {
         if (ui.bl.asking === e.id && (!e.source || (ui.bl.sel?.source || "") === e.source)) ui.bl.asking = null;
         if (ui.bl.sel?.id === e.id && (!e.source || (ui.bl.sel?.source || "") === e.source)) { ui.bl.d = e; if (ui.view === "builds") renderBuilds(); }
         break;
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
       case "usedcontext": ui.ctxSwitching = false; if (e.error) toast("error", tr("Couldn't switch docker: {error}", { error: e.error })); if (ui.view === "settings") render(); break;
 
       case "importsources": ui.imp.sources = e.sources; { const s = e.sources.find((x) => x.id === ui.imp.source) || e.sources.find((x) => x.running && x.id === ui.status?.context) || e.sources.find((x) => x.running) || e.sources[0]; if (s) { ui.imp.source = s.id; if (s.running) send("inventory", { name: s.id }); } } if (ui.view === "settings") render(); break;
@@ -16105,13 +15882,9 @@ $("content").addEventListener("click", (ev) => {
   let el;
   // A click on a resize edge, or the one that ends a drag, doesn't sort.
   if (t(".col-resize") || Date.now() - (ui.resizedAt || 0) < 300) return;
-<<<<<<< HEAD
-  if ((el = t("[data-pull]"))) pullRef(el.dataset.pull);
-  else if ((el = t("[data-imgexport]"))) exportImage(el.dataset.imgexport);
-=======
   if ((el = t("[data-stview]"))) show(el.dataset.stview);
   else if ((el = t("[data-pull]"))) pullRef(el.dataset.pull);
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
+  else if ((el = t("[data-imgexport]"))) exportImage(el.dataset.imgexport);
   else if ((el = t("[data-pretry]"))) pullRef(el.dataset.pretry);
   else if ((el = t("[data-pcancel]"))) cancelPull(el.dataset.pcancel);
   else if ((el = t("[data-pdismiss]"))) { ui.pulls.delete(el.dataset.pdismiss); ui.signin.delete(`pull:${el.dataset.pdismiss}`); render(); }
@@ -16172,13 +15945,9 @@ $("content").addEventListener("click", (ev) => {
   else if ((el = t("[data-gopen]"))) cmpOpen(el.dataset.gopen);
   else if (t("[data-ctrcompose]")) show("compose");
   else if (composeClick(t)) {}
-<<<<<<< HEAD
   else if (projClick(t)) {}
   else if ((el = t("[data-group]"))) toggleGroup(el);
-  else if ((el = t("[data-stab]"))) { prefs.tab = el.dataset.stab; if (prefs.tab === "about") { send("about"); send("nativebuild"); } if (prefs.tab === "storage") send("storage"); if (prefs.tab === "network") { send("proxy"); send("dockersock"); send("vmnet"); } if (prefs.tab === "builds") { send("buildwith"); send("buildersettings"); send("nativebuild"); } if (prefs.tab === "appearance") send("shellpath"); if (prefs.tab === "registries") { send("logins"); send("registryconfig"); } if (prefs.tab === "diagnostics") diagOpen(); render(); }
-=======
   else if ((el = t("[data-stab]"))) { prefs.tab = el.dataset.stab; if (prefs.tab === "about") { send("about"); send("nativebuild"); } if (prefs.tab === "storage") { send("storage"); send("diskusage"); } if (prefs.tab === "network") { send("proxy"); send("dockersock"); send("vmnet"); } if (prefs.tab === "builds") { send("buildwith"); send("buildersettings"); send("nativebuild"); send("diskusage"); } if (prefs.tab === "appearance") send("shellpath"); if (prefs.tab === "registries") { send("logins"); send("registryconfig"); } if (prefs.tab === "diagnostics") diagOpen(); render(); }
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
   else if (t("[data-stpick]")) { ui.stErr = ""; send("storagepick"); }
   else if (t("[data-streclaimdismiss]")) { setStReclaimDismissed(ui.storage?.reclaimable || 0); render(); }
   else if (t("[data-streclaim]")) {
@@ -16407,13 +16176,8 @@ $("vm-toggle").addEventListener("click", () => powerEngine(engineShown().shown =
    window, and a double-click zooms it, like a native title bar. */
 /* Not `chrome`: WebView2 has a window.chrome that older runtimes make
    non-configurable, and redeclaring it is a SyntaxError for this whole script. */
-<<<<<<< HEAD
-const dragArea = ".strip, .toolbar, aside, .navlabel, .toolbar h2, .toolbar .sub, .toolbar .spacer";
-const interactive = "button, input, a, select, textarea, nav, .vm, .gfind, .proj-find";
-=======
 const dragArea = ".strip, .toolbar, aside, .navlabel, .toolbar h2, .toolbar .sub, .toolbar .spacer, .ugdrag";
-const interactive = "button, input, a, select, textarea, nav, .vm, .gfind, .forgeout";
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
+const interactive = "button, input, a, select, textarea, nav, .vm, .gfind, .proj-find, .forgeout";
 document.addEventListener("mousedown", (ev) => {
   if (ev.button !== 0 || ev.detail > 1) return;
   const t = ev.target;
@@ -16528,21 +16292,14 @@ function k8sOn(e) {
       k8s.op = ""; k8s.opLine = ""; k8s.opAt = 0; k8s.sanDraft = null; k8s.portDraft = null; k8s.argsDraft = null;
       if (e.port) k8s.port = e.port;
       if (e.want_port) k8s.wantPort = e.want_port;
-<<<<<<< HEAD
       if (e.state === "error") {
         toast("error", tr("Kubernetes: {error}", { error: trErr(e.error) }));
+      } else if ((e.op === "start" || e.op === "set") && e.port) {
+        toast("ok", tr("Kubernetes is running · API on {addr}", { addr: `${k8sApi()}${k8sMoved()}` }));
       } else {
-        if ((e.op === "start" || e.op === "set") && e.port) toast("ok", tr("Kubernetes is running · API on {api}", { api: `${k8sApi()}${k8sMoved()}` }));
-        else toast("ok", { start: tr("Kubernetes is running: kubectl --context {ctx}", { ctx: e.context || k8sContext() }), stop: tr("Kubernetes stopped. Its state is kept for the next start."),
+        toast("ok", { start: tr("Kubernetes is running: {cmd}", { cmd: `kubectl --context ${e.context || k8sContext()}` }), stop: tr("Kubernetes stopped. Its state is kept for the next start."),
           set: tr("Kubernetes settings saved. They apply when it next starts."), deletecluster: tr("Kubernetes deleted, with its state") }[e.op] || tr("Done"));
-        if (e.op === "start") starMoment(tr("Kubernetes is running."));
       }
-=======
-      if (e.state === "error") toast("error", tr("Kubernetes: {error}", { error: e.error }));
-      else if ((e.op === "start" || e.op === "set") && e.port) toast("ok", tr("Kubernetes is running · API on {addr}", { addr: `${k8sApi()}${k8sMoved()}` }));
-      if (e.state === "error" || e.op !== "start") toast("ok", { start: tr("Kubernetes is running: {cmd}", { cmd: `kubectl --context ${e.context}` }), stop: tr("Kubernetes stopped. Its state is kept for the next start."),
-        set: tr("Kubernetes settings saved. They apply when it next starts."), deletecluster: tr("Kubernetes deleted, with its state") }[e.op] || tr("Done"));
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
       k8sSide();
       k8sAsk(true);
       if (k8sShown()) render();
@@ -17197,11 +16954,7 @@ function renderSvc() {
       ${row(tr("Cluster IP"), s.clusterIP && `<span class="mono">${esc(s.clusterIP === "None" ? tr("None (headless)") : s.clusterIP)}</span>`)}
       ${row(tr("Ports"), `<span class="mono">${svcPorts(s)}</span>`)}
       ${row(tr("Selector"), sel && `<span class="mono">${sel}</span>`)}
-<<<<<<< HEAD
-      ${row(tr("Shared"), it?.url && `<span class="mono">:${k.port}</span> → <span class="mono link-ish">${esc(it.url)}</span> <span class="muted">· live ${shFor2(Date.now() - (it.liveAt || Date.now()))} · ${it.requests} ${tr(it.requests === 1 ? "request" : "requests")}</span>`)}
-=======
       ${row(tr("Shared"), it?.url && `${rlm()}${ltr(`<span class="mono">:${k.port}</span> → <span class="mono link-ish">${esc(it.url)}</span>`)} <span class="muted">· ${tr("live {time}", { time: shFor2(Date.now() - (it.liveAt || Date.now())) })} · ${shReqs(it.requests)}</span>`)}
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
       ${row(tr("Shared"), never && `<span class="muted">${esc(never)}</span>`)}
       ${row(tr("Age"), s.created ? `<span data-kage="${esc(s.created)}">${since(Date.parse(s.created) / 1000)}</span>` : "")}
     </dl>`;
@@ -17353,14 +17106,6 @@ document.addEventListener("keydown", (ev) => {
    or an image's. Every render notes where the window is now. */
 // Kept on ui: render runs before this part of the script does.
 const navState = () => (ui.nav ||= { list: [], at: -1, going: false });
-<<<<<<< HEAD
-const hereKey = (h) => `${h.view}|${h.detail || ""}|${h.image || ""}`;
-function navNote() {
-  const nav = navState();
-  if (nav.going) return;
-  const h = { view: ui.view, detail: ui.detail?.id || "", image: ui.imgd?.name || "" };
-  if (nav.at >= 0 && hereKey(nav.list[nav.at]) === hereKey(h)) return;
-=======
 const hereKey = (h) => `${h.view}|${h.cmp || ""}|${h.detail || ""}|${h.image || ""}|${h.share || ""}`;
 /* "Kiri Forge is out", under Builds until its × is pressed: prefs.forgeOutClosed, kept by the host like
    the update card's skipped version. Nothing shows before the prefs arrive, so a closed card never flashes. */
@@ -17403,7 +17148,6 @@ function navNote() {
   const h = { view: ui.view, cmp: ui.view === "compose" && cmp.open || "", ctab: cmp.tab, detail: ui.detail?.id || "", image: ui.imgd?.name || "", share: ui.view === "share" && sh.open != null ? sh.open : "" };
   // The same place: its project page's tab is the one last shown, for Back.
   if (nav.at >= 0 && hereKey(nav.list[nav.at]) === hereKey(h)) { if (!h.detail) nav.list[nav.at].ctab = h.ctab; return; }
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
   nav.list = nav.list.slice(0, nav.at + 1).concat([h]).slice(-50);
   nav.at = nav.list.length - 1;
   navButtons();
@@ -17966,16 +17710,12 @@ function shEvent(e) {
       send("shareusage");
     }
   } else if (e.type === "sharelogin") {
-<<<<<<< HEAD
-    if (e.error) { sh.login = null; $("sh-signin")?.remove(); toast("error", tr("Sign-in failed: {error}", { error: trErr(e.error) })); } else { sh.login = { code: e.code, uri: e.uri }; shSignin(); }
-=======
     // Failed: nothing waits for a later sign-in to share by itself. An error
     // that comes after Cancel belongs to no sign-in: it closes nothing and
     // says nothing, so a box opened since keeps its share.
-    if (e.error) { if (sh.login) { sh.login = null; sh.pending = null; sh.pendingOpts.clear(); $("sh-signin")?.remove(); toast("error", tr("Sign-in failed: {error}", { error: e.error })); } }
+    if (e.error) { if (sh.login) { sh.login = null; sh.pending = null; sh.pendingOpts.clear(); $("sh-signin")?.remove(); toast("error", tr("Sign-in failed: {error}", { error: trErr(e.error) })); } }
     // A code that comes after Cancel belongs to no sign-in: the box stays closed.
     else if (sh.login) { sh.login = { code: e.code, uri: e.uri }; shSignin(); }
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
   } else if (e.type === "shareusage") { if (!e.error) sh.usage = e; }
   /* What each `kiri share` here has served, from its traffic file: the
      bars take what's new since the last look. */
@@ -18035,10 +17775,6 @@ function shEvent(e) {
     if (e.protected === false) sh.pass.delete(e.id);
     if (e.state === "live" && !stopping) {
       it.reason = ""; it.error = false; it.liveAt = Date.now();
-<<<<<<< HEAD
-      starMoment(`Your link for ${it.source} is live.`);
-=======
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
       for (const k of ["rate", "remaining", "warning"]) if (e[k] !== undefined) it[k] = e[k];
     }
     if (e.state === "reconnecting") it.reconnects = (it.reconnects || 0) + 1;
@@ -18143,17 +17879,10 @@ function shRow(it) {
   const up = st === "live" && it.liveAt ? ` · ${tr("live")} ${shFor2(Date.now() - it.liveAt)}` : "";
   return `<div class="sh-row ${st}" data-shrow="${it.id}" title="${tr("Show its requests")}">
     <div class="sh-ic">${kShTile(it) || (c ? tile(c.icon, "cube") : `<div class="tile">${shGlobe}</div>`)}</div>
-<<<<<<< HEAD
-    <div class="sh-main"><b>${esc(kShName(it))}</b>
-      <div class="sh-sub">${shTarget(it)} · ${line}${up}</div></div>
-    <div class="sh-mid">${it.url ? `<span class="sh-urlrow"><button class="sh-url" data-shopen="${it.id}" title="${tr("Open {url}", { url: esc(it.url) })}">${shGlobe}<span>${esc(it.url.replace(/^https:\/\//, ""))}</span></button>${it.gone ? "" : shCopyIc(it.url)}</span>` : ""}</div>
-    <div class="sh-traffic">${shWave(it.wave.slice(-15), 20, 'aria-hidden="true"')}<b>${size(it.out)}</b><span>${it.requests} ${tr(it.requests === 1 ? "request" : "requests")}</span></div>
-=======
     <div class="sh-main"><div class="sh-title"><b>${esc(kShName(it))}</b>${shLockBadge(it, "row")}</div>
       <div class="sh-sub">${rlm()}${shTarget(it)} · ${line}${up}</div></div>
     <div class="sh-mid">${it.url ? `<span class="sh-urlrow"><button class="sh-url" data-shopen="${it.id}" title="${tr("Open {name}", { name: esc(it.url) })}">${shGlobe}<span>${esc(it.url.replace(/^https:\/\//, ""))}</span></button>${it.gone ? "" : shCopyIc(it.url)}</span>` : ""}</div>
     <div class="sh-traffic">${shWave(it.wave.slice(-15), 20, 'aria-hidden="true"')}<b>${size(it.out)}</b><span${it.requests >= 1000 ? ` title="${it.requests.toLocaleString()}"` : ""}>${shReqs(it.requests)}</span></div>
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
     <div class="sh-acts">${shActs(it, st)}</div>
     <svg class="sh-caret" viewBox="0 0 256 256" aria-hidden="true"><path d="${PH.caret}"/></svg></div>`;
 }
@@ -18188,11 +17917,7 @@ function shCliRow(x) {
 function shCliTraffic(x) {
   const t = sh.traffic.get(x.url);
   if (!t) return `<div class="sh-traffic"><b>${shUp(x)}</b></div>`;
-<<<<<<< HEAD
-  return `<div class="sh-traffic" title="${tr("Up {for}", { for: shUp(x) })}">${shWave((sh.cliWave.get(x.url) || new Array(SH_BARS).fill(0)).slice(-15), 20, 'aria-hidden="true"')}<b>${size(t.out)}</b><span>${t.requests} ${tr(t.requests === 1 ? "request" : "requests")}</span></div>`;
-=======
   return `<div class="sh-traffic" title="${tr("Up {time}", { time: shUp(x) })}">${shWave((sh.cliWave.get(x.url) || new Array(SH_BARS).fill(0)).slice(-15), 20, 'aria-hidden="true"')}<b>${size(t.out)}</b><span>${shReqs(t.requests)}</span></div>`;
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 }
 // The window's own shares and every `kiri share` here.
 function shServed() {
@@ -18252,19 +17977,11 @@ function renderShare() {
   $("subtitle").textContent = total ? tr("{n} live", { n: total }) : "";
   const capped = u && u.cap != null && u.cap < 2 ** 53, pct = capped ? Math.min(100, Math.round(u.used / Math.max(1, u.cap) * 100)) : 0;
   const stat = (icon, k, v, s, extra = "") => `<div class="sh-stat"><div class="k"><svg class="i" viewBox="0 0 256 256"><path d="${PH[icon]}"/></svg>${k}</div><div class="v">${v}</div><div class="s">${s}</div>${extra}</div>`;
-  const reqLine = served.requests
-    ? tr(served.requests === 1 ? "{n} request · {size} received" : "{n} requests · {size} received", { n: served.requests, size: size(served.in) })
-    : tr("No requests yet");
   const stats = `<div class="sh-stats">
     ${stat("globe", tr("Shared now"), now.v, now.s, now.slots)}
-<<<<<<< HEAD
-    ${stat("updown", tr("Traffic served"), size(served.out), reqLine,
-      shWave(sh.wave, 34, `aria-label="${tr("No visitors in the last 2 minutes")}"`, tr("No visitors in the last 2 minutes")))}
-=======
     ${stat("updown", tr("Traffic served"), size(served.out),
       served.requests ? `${shReqs(served.requests)} · ${tr("{size} received", { size: size(served.in) })}` : tr("No requests yet"),
       shWave(sh.wave, 34, `aria-label="${tr("Traffic over the last two minutes")}"`, tr("No visitors in the last 2 minutes")))}
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
     ${u ? shMonth(u, capped, pct) : stat("clock", tr("This month"), "—", a?.signedIn ? tr("Checking your plan…") : tr("Sign in to see your plan"))}
   </div>`;
   const ext = shExt();
@@ -18277,13 +17994,8 @@ function renderShare() {
     ? `<div class="sh-foot"><span class="sh-ghmark" title="${tr("Signed in with GitHub")}">${shSvg("github")}</span>${tr("Signed in to Kiri Cloud with GitHub as ")}<b>${esc(a.login || "you")}</b>
         ${a.session ? `<span class="sep">·</span><span title="${tr("This sign-in's ID: a hash of its token, safe to quote when asking for help")}">${tr("Session ")}<code class="sh-sess">${esc(a.session)}</code></span>` : ""}
         <span class="sep">·</span><button class="linkish" data-shlogout>${tr("Sign out")}</button></div>`
-<<<<<<< HEAD
-    : `<div class="sh-foot">${tr("Not signed in")}<button class="linkish" data-shlogin>${tr("Sign in with GitHub")}</button></div>`;
-  const intro = `<p class="sh-intro">${tr("Share gives a container or a Kubernetes service a public https link through a secure tunnel to Kiri Cloud. ")}${a?.signedIn && !sh.remoteOff ? tr("This lists every link on your account, on any computer.") : tr("It stays up while Kiri is running.")}</p>`;
-=======
     : `<div class="sh-foot">${tr("Not signed in")}<button class="linkish" data-shlogin>${tr("Sign in")}</button></div>`;
   const intro = `<p class="sh-intro">${tr("Share gives a container or a Kubernetes service a public https link through a secure tunnel to Kiri Cloud.")} ${a?.signedIn && !sh.remoteOff ? tr("This lists every link on your account, on any computer.") : tr("It stays up while Kiri is running.")}</p>`;
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
   morph($("content"), `<div class="sh">${intro}${stats}${list}${foot}</div>`);
   shPwSync();
 }
@@ -18476,20 +18188,6 @@ function shSignin() {
       else if (ev.target.closest("[data-shcopy]")) { send("copy", { name: ev.target.closest("[data-shcopy]").dataset.shcopy }); copiedBtn(ev.target.closest("[data-shcopy]")); }
     });
   }
-<<<<<<< HEAD
-  const gh = `<svg class="i" viewBox="0 0 256 256"><path d="${PH.github}"/></svg>`;
-  // An alert like the others: the blue "i" on the left, GitHub the main button.
-  const whatLabel = sh.pending ? `<b>${esc(sh.pending)}</b>` : tr("a container");
-  scrim.innerHTML = `<div class="dialog alert sh-in" role="dialog" aria-modal="true" aria-labelledby="sh-in-t">${alertIco("info")}${sh.login
-    ? `<h3 id="sh-in-t">${tr("Enter this code on GitHub")}</h3>
-       <p>${sh.pending ? tr("GitHub opened in your browser. Approve there and {what} is shared straight away.", { what: whatLabel }) : tr("GitHub opened in your browser. Approve there and you're signed in straight away.")}</p>
-       <div class="sh-codebox"><span>${esc(sh.login.code)}</span><button class="btn sm" data-shcopy="${esc(sh.login.code)}">${tr("Copy")}</button></div>
-       <div class="sh-waiting"><i class="sh-spin"></i>${tr("Waiting for GitHub…")}</div>
-       <div class="row-end"><span></span><button class="btn" data-close>${tr("Cancel")}</button></div>`
-    : `<h3 id="sh-in-t">${tr("Sign in to share {what}", { what: whatLabel })}</h3>
-       <p>${tr("Kiri Cloud gives it a public https link through a secure tunnel from this {host}. You sign in with GitHub, so every link traces back to a person. Kiri never sees your password.", { host: HOST })}</p>
-       <div class="row-end"><span></span><span><button class="btn" data-close>${tr("Not now")}</button> <button class="btn primary sh-gh" data-shlogin>${gh}${tr("Continue with GitHub")}</button></span></div>`}</div>`;
-=======
   const what = sh.pending ? `<b>${esc(sh.pending)}</b>` : tr("a container");
   // Redrawn with the focus in it (its button pressed, GitHub's code come): the focus stays in the box.
   const was = scrim.contains(document.activeElement) ? document.activeElement : null;
@@ -18508,7 +18206,6 @@ function shSignin() {
   // Cancel by its own doing, where a second Enter would undo the press.
   const same = { shlogin: "[data-shlogin]", shcopy: "[data-shcopy]:not(:disabled)", close: "[data-close]" }[kind];
   if (was) ((same && scrim.querySelector(same)) || scrim.firstElementChild).focus();
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 }
 
 /* The shares card, in the corner: every link that's open, and one link's
@@ -18695,11 +18392,7 @@ function shCardOne(it) {
 const shClock = (ms) => ms ? new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "";
 function shFeed(it, n = 100) {
   const rows = (it.recent || []).slice(0, n).map((r) => `<div><span class="t">${shClock(r.at)}</span><span class="${shCode(r.status)}">${r.status || "—"}</span><b>${esc(r.method)}</b><span class="path">${esc(r.path)}</span><span class="ms">${r.ms} ms</span></div>`).join("");
-<<<<<<< HEAD
-  return `<div class="sh-feed-k"><span>${it.requests ? `${it.requests} ${tr(it.requests === 1 ? "request" : "requests")} · ${size(it.out)} ${tr("served")}` : tr("Waiting for the first visitor…")}</span></div><div class="sh-log">${rows}</div>`;
-=======
   return `<div class="sh-feed-k"><span>${it.requests ? `${shReqs(it.requests)} · ${tr("{size} served", { size: size(it.out) })}` : tr("Waiting for the first visitor…")}</span></div><div class="sh-log">${rows}</div>`;
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 }
 
 /* A request reached a shared container: on its card a dot travels along and the log grows; the list just updates. */
@@ -18768,14 +18461,9 @@ function shStart(name, opts = {}) {
   const sub = opts.name || "";
   const code = shValidCode(opts.code);
   sh.starting.add(name); sh.reveal.add(name);
-<<<<<<< HEAD
-  send("share", { name, value: "" });
-  if (ui.view === "containers") render();
-=======
   if (code) sh.startingPass.set(name, code); else sh.startingPass.delete(name);
   shSendShare(name, sub, code, opts.port);
   if (ui.view === "containers" || ui.view === "compose") render();
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 }
 
 function shShare(name, opts = null) {
@@ -18833,15 +18521,9 @@ function shareBtn(c, name, label = false) {
   if (!shareOn() || c.State !== "running" || c.Names?.[0] === "/kiri-k8s") return "";
   const it = shFor(name), icon = `<svg class="i" viewBox="0 0 256 256"><path d="${PH.globe}"/></svg>`;
   const say = (t) => (label ? `<span>${t}</span>` : ""), lbl = label ? " lbl" : "";
-<<<<<<< HEAD
   if (sh.starting.has(name) || (it && it.state !== "live")) return `<span class="sh-ico busy${lbl}" role="status" title="${shWaitWord(it)}"><i class="sh-spin"></i>${say(shWaitWord(it))}</span>`;
-  return it ? `<button class="sh-ico live${lbl}" data-shmodal="${it.id}" title="${tr("Shared")} · ${esc((it.url || "").replace(/^https:\/\//, ""))}" aria-label="${esc(name)} ${tr("Shared").toLowerCase()}">${icon}${say(tr("Shared"))}</button>`
-    : `<button class="sh-ico${lbl}" ${shAt(c, name)} aria-label="${tr("Share")} ${esc(name)}">${icon}${say(tr("Share"))}</button>`;
-=======
-  if (sh.starting.has(name) || (it && it.state !== "live")) return `<span class="sh-ico busy${lbl}" role="status" title="${tr(shWaitWord(it))}"><i class="sh-spin"></i>${say(tr(shWaitWord(it)))}</span>`;
   return it ? `<button class="sh-ico live${lbl}" data-shmodal="${it.id}" title="${tr("Shared · {url}", { url: esc((it.url || "").replace(/^https:\/\//, "")) })}" aria-label="${tr("{name} is shared", { name: esc(name) })}">${icon}${say(tr("Shared"))}</button>`
     : `<button class="sh-ico${lbl}" ${shAt(c, name)} aria-label="${tr("Share {name}", { name: esc(name) })}">${icon}${say(tr("Share"))}</button>${label ? `<button class="sh-ico" data-sharepw="${esc(c.Id)}" title="${tr("Share with password…")}" aria-label="${tr("Share with password…")}">${shSvg("lock")}</button>` : ""}`;
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 }
 /* Share on a container: straight away with a published port, else publish the ports it listens on first. */
 const shPub = (c) => (c.Ports || []).some((p) => p.PublicPort && p.Type === "tcp");
@@ -20462,19 +20144,11 @@ function pullRow(p) {
     : `<div class="tile blue">${p.phase === "done" ? svgOf("check") : '<span class="hspin"></span>'}</div>`;
   const what = failed ? tr("Didn't pull") : off ? tr("Cancelled") : p.phase === "done" ? tr("Pulled") : p.phase === "asking" ? tr("Starting") : p.again ? tr("Updating") : tr("Pulling");
   const n = esc(p.name);
-<<<<<<< HEAD
   const acts = pulling(p.name) ? ibtn("xcircle", "Cancel pull", `data-pcancel="${n}"`)
     : !failed ? "" : (["notfound", "notag"].includes(p.kind) || (p.kind === "auth" && loginsOn()) ? "" : `<button class="btn sm" data-pretry="${n}">${svgOf("restart")}${tr("Retry")}</button>`) + btn("Dismiss", `data-pdismiss="${n}"`, "quiet");
   const repoCopy = `<button class="copy" data-copy="${n}" title="${tr("Copy image:tag")}" aria-label="${tr("Copy image:tag")}"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH.copy}"/></svg></button>`;
-  return `<tr class="row prow${failed ? (warn ? " warn" : " bad") : off ? " off" : ""}" data-key="pull:${n}">${CK0}<td><div class="name">${art}<div><b>${esc(label)}</b><div class="sub-name">${what}</div></div></div></td>
-    <td class="clip repo-cell mono muted"><div class="repo-line" title="${esc(repo)}"><span class="path">${esc(repo)}</span>${repoCopy}</div></td>
-    <td>${tagPill(tag)}</td><td colspan="5" data-fill data-pcell="${n}">${pullCell(p)}</td><td class="actions"><div class="acts-row">${acts}</div></td></tr>`;
-=======
-  const acts = pulling(p.name) ? ibtn("xcircle", tr("Cancel pull"), `data-pcancel="${n}"`)
-    : !failed ? "" : (["notfound", "notag"].includes(p.kind) || (p.kind === "auth" && loginsOn()) ? "" : btn(`${svgOf("restart")}${tr("Retry")}`, `data-pretry="${n}"`)) + btn(tr("Dismiss"), `data-pdismiss="${n}"`, "quiet");
-  return `<tr class="row prow${failed ? (warn ? " warn" : " bad") : off ? " off" : ""}" data-key="pull:${n}">${CK0}<td class="clip"><div class="name" title="${esc(repo)}">${art}<div><b>${esc(repo)}</b><div class="sub-name">${what}</div></div></div></td>
+  return `<tr class="row prow${failed ? (warn ? " warn" : " bad") : off ? " off" : ""}" data-key="pull:${n}">${CK0}<td class="clip"><div class="name" title="${esc(repo)}">${art}<div><b>${esc(repo)}</b>${repoCopy}<div class="sub-name">${what}</div></div></div></td>
     <td class="clip col-tag">${tagPill(tag)}</td><td colspan="5" data-fill data-pcell="${n}">${pullCell(p)}</td><td class="actions"><div class="acts-row">${acts}</div></td></tr>`;
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 }
 /* Progress, a few times a second: the row's bar and the status bar, in place. */
 function pullTick(p) {
@@ -21500,13 +21174,10 @@ render();
 send("ready");
 send("shares");
 send("logins");
-<<<<<<< HEAD
 // Sidebar badge before the user opens Projects (Compose can count from containers; this can't).
 projAsk();
-=======
 send("plugin", { action: "list" });
 send("plugin", { action: "catalog" });
->>>>>>> f2d4012ffb750b2bd81248587e69646b1495f989
 </script>
 </body>
 </html>
