@@ -20,6 +20,8 @@ result-*
 
 # Built binaries and downloaded installers: never in the repo. The Windows
 # bundle (cargo xtask windows) lands under /target and is shared from there.
+# Packaged release copies (MSI / portable zip / feed) go under /dist.
+/dist/
 *.exe
 *.dll
 *.pdb

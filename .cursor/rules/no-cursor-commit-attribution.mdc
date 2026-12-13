@@ -1,0 +1,11 @@
+---
+description: Commits are authored only as the local git user; never add Cursor co-author trailers
+alwaysApply: true
+---
+
+# Git commits: no Cursor attribution
+
+- Commit **as the repo’s configured author** (`git config user.name` / `user.email`). Do not invent a Cursor author.
+- Do **not** add `Co-authored-by: Cursor <cursoragent@cursor.com>` or `Made-with: Cursor` to commit messages or PR bodies.
+- Attribution is also disabled in `%USERPROFILE%\.cursor\cli-config.json` (`attribution.attributeCommitsToAgent` / `attributePRsToAgent` = false). Keep those false.
+- IDE: Cursor Settings → Git & PRs → Attribution → turn **Commit Attribution** (and PR Attribution if shown) **off**.
