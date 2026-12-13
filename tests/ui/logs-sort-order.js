@@ -127,32 +127,34 @@ kiri.on({
 });
 
 const cmpRows = () => [...document.querySelectorAll(".cmp-logs > div")].map((d) => d.textContent);
-const cmpColors = () => Object.fromEntries([...document.querySelectorAll(".cmp-logs > div .svc")].map((s) => [s.textContent, s.getAttribute("style")]).sort((a, b) => a[0].localeCompare(b[0])));
+const cmpPills = () => [...document.querySelectorAll("[data-cmplogsvc]")].map((b) => b.dataset.cmplogsvc);
 
-t("Compose Logs: defaults to Oldest first in chronological order", () => {
+t("Compose Logs: one service at a time; defaults to Oldest first", () => {
+  eq(cmpPills(), ["web", "db"], "service pills");
+  eq(cmp.logSvc, "web", "defaults to first service from the file");
   const b = document.querySelector("[data-cmplogsort]");
   if (!b) throw new Error("missing [data-cmplogsort] button");
   eq(b.getAttribute("aria-pressed"), "false", "default aria-pressed");
   eq(b.textContent.trim(), "Oldest first ↑", "default label");
   eq(cmpRows(), [
-    "10:00:01dbdatabase ready",
-    "10:00:02weblistening on 80",
-    "10:00:03webGET / 200",
-  ], "chronological compose logs");
+    "10:00:02 listening on 80",
+    "10:00:03 GET / 200",
+  ], "chronological web logs only");
+  eq(!!document.querySelector("#cmplog-filter"), true, "find field");
+  eq(!!document.querySelector("[data-cmplogcopy]"), true, "copy");
+  eq(!!document.querySelector("[data-cmplogclear]"), true, "clear");
+  eq(!!document.querySelector("[data-cmplogopen]"), false, "no open log file on Compose");
 });
 
-t("Compose Logs: toggling to Newest first reverses rendered lines, keeps service colours, and updates on new snapshot", () => {
-  const colorsBefore = cmpColors();
+t("Compose Logs: toggling to Newest first reverses the active service's lines; new snapshot updates that service", () => {
   click(document.querySelector("[data-cmplogsort]"));
   const b = document.querySelector("[data-cmplogsort]");
   eq(b.getAttribute("aria-pressed"), "true", "newest-first aria-pressed");
   eq(b.textContent.trim(), "Newest first ↓", "newest-first label");
   eq(cmpRows(), [
-    "10:00:03webGET / 200",
-    "10:00:02weblistening on 80",
-    "10:00:01dbdatabase ready",
-  ], "reversed compose logs");
-  eq(cmpColors(), colorsBefore, "service colours unchanged");
+    "10:00:03 GET / 200",
+    "10:00:02 listening on 80",
+  ], "reversed web logs");
 
   kiri.on({
     type: "composelogs",
@@ -161,22 +163,23 @@ t("Compose Logs: toggling to Newest first reverses rendered lines, keeps service
       { svc: "db", t: "2026-11-30T10:00:01.000Z", text: "database ready" },
       { svc: "web", t: "2026-11-30T10:00:02.000Z", text: "listening on 80" },
       { svc: "web", t: "2026-11-30T10:00:03.000Z", text: "GET / 200" },
-      { svc: "db", t: "2026-11-30T10:00:04.000Z", text: "checkpoint complete" },
+      { svc: "web", t: "2026-11-30T10:00:04.000Z", text: "POST /ok" },
+      { svc: "db", t: "2026-11-30T10:00:05.000Z", text: "checkpoint complete" },
     ],
   });
-  eq(cmpRows()[0], "10:00:04dbcheckpoint complete", "new compose log line appears at top");
+  eq(cmpRows()[0], "10:00:04 POST /ok", "new web line appears at top");
 });
 
-t("Compose Logs: toggling back to Oldest first restores chronological order", () => {
+t("Compose Logs: switching service and restoring Oldest first", () => {
+  click(document.querySelector('[data-cmplogsvc="db"]'));
+  eq(cmp.logSvc, "db", "switched to db");
   click(document.querySelector("[data-cmplogsort]"));
   const b = document.querySelector("[data-cmplogsort]");
   eq(b.getAttribute("aria-pressed"), "false", "restored aria-pressed");
   eq(cmpRows(), [
-    "10:00:01dbdatabase ready",
-    "10:00:02weblistening on 80",
-    "10:00:03webGET / 200",
-    "10:00:04dbcheckpoint complete",
-  ], "chronological compose logs restored");
+    "10:00:01 database ready",
+    "10:00:05 checkpoint complete",
+  ], "chronological db logs");
 });
 
 R.push("ITEM compose log sort button: " + document.querySelector("[data-cmplogsort]").textContent.trim());

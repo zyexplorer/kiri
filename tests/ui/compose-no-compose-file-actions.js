@@ -114,7 +114,7 @@ t("Project page Start, Stop, Restart on label-only project use container API", (
   ui.gacting.clear(); render();
 });
 
-t("Logs tab on label-only project requests composelogs and renders container names without blanks", () => {
+t("Logs tab on label-only project requests composelogs and shows one container at a time", () => {
   sent.length = 0;
   click(document.querySelector('[data-cmptab="logs"]'));
   eq(sent.filter((m) => m.type === "composelogs").map((m) => m.name), ["demo"], "requests composelogs for demo");
@@ -126,10 +126,14 @@ t("Logs tab on label-only project requests composelogs and renders container nam
       { svc: "demo_b", t: "2026-11-30T04:00:02Z", text: "beta started" },
     ],
   });
+  const pills = [...document.querySelectorAll("[data-cmplogsvc]")].map((b) => b.dataset.cmplogsvc);
+  eq(pills, ["demo_a", "demo_b"], "a pill per container name");
+  eq(cmp.logSvc, "demo_a", "defaults to the first");
   const rows = [...document.querySelectorAll("#cmp-tab .cmp-logs > div")];
-  eq(rows.length, 2, "two log lines");
-  eq(rows.map((r) => [r.querySelector(".t").textContent, r.querySelector(".svc").textContent, r.textContent.includes("alpha ready") || r.textContent.includes("beta started")]),
-    [["04:00:01", "demo_a", true], ["04:00:02", "demo_b", true]], "each line marked with container name");
+  eq(rows.length, 1, "one service's lines");
+  eq([rows[0].textContent.includes("alpha ready"), rows[0].textContent.includes("beta started")], [true, false], "demo_a only");
+  click(document.querySelector('[data-cmplogsvc="demo_b"]'));
+  eq(document.querySelector("#cmp-tab .cmp-logs").textContent.includes("beta started"), true, "demo_b after switch");
 });
 
 t("Member rows of a label-only project hide Show in compose file everywhere; compose project keeps it", () => {

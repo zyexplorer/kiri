@@ -46,7 +46,9 @@
 :root { --fs-small: 11px; --fs: 12px; --fs-mono: 11.5px; --fs-head: 14px; --fs-title: 18px;
   /* Logs and anything read like one (requests, diagnostics, build output):
      one size, small print unless Settings → Log text says otherwise. */
-  --fs-log: var(--log-size, var(--fs-small)); }
+  --fs-log: var(--log-size, var(--fs-small));
+  /* Gap from the sidebar edge to toolbar / cards / lists. */
+  --main-inline-start: 5px; }
 html { font-size: var(--fs); font-size-adjust: 0.5; }
 * { box-sizing: border-box; margin: 0; }
 html, body { height: 100%; background: var(--bg); color: var(--text); overflow: hidden; }
@@ -109,8 +111,40 @@ input.field:focus { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(i
 input.field::placeholder { color: var(--faint); }
 
 /* --- sidebar -------------------------------------------------------------------------- */
+/* Right pad stays tight (≈ scrollbar lane) so the main pane can sit 4–5px past the sidebar. */
 aside { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column;
-        padding: 8px 12px 14px; gap: 2px; }
+        padding: 8px 2px 14px 12px; gap: 2px; min-height: 0; }
+/* Menu list scrolls when the window is short; the VM card stays pinned below.
+   macOS WKWebView overlay scrollbars ignore CSS width and fatten on hover past
+   the selection pills — hide the native bar and draw a fixed 6px thumb instead. */
+.side-nav {
+  --nav-scroll-w: 6px;
+  --nav-scroll-gap: 2px;
+  flex: 1; min-height: 0; overflow: hidden;
+  display: flex; flex-direction: row; align-items: stretch;
+}
+.side-nav-body {
+  flex: 1; min-width: 0; min-height: 0;
+  overflow-x: hidden; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 2px;
+  scrollbar-width: none;
+}
+.side-nav-body::-webkit-scrollbar { width: 0 !important; height: 0 !important; display: none; }
+.side-nav-bar {
+  flex: none; width: var(--nav-scroll-w); margin-inline-start: var(--nav-scroll-gap);
+  position: relative; align-self: stretch;
+}
+.side-nav-bar[hidden] { display: none; }
+.side-nav-thumb {
+  position: absolute; inset-inline: 0; top: 0;
+  min-height: 20px; border-radius: 99px;
+  background: color-mix(in srgb, var(--text) 28%, transparent);
+  touch-action: none; cursor: default;
+}
+.side-nav-thumb:hover, .side-nav-thumb.drag {
+  background: color-mix(in srgb, var(--text) 40%, transparent);
+}
+body.rail .side-nav-bar { display: none; }
 
 /* --- the strip ----------------------------------------------------------------------------
    Across the top: on the Mac it holds the traffic lights (ui/mod.rs moves
@@ -187,7 +221,7 @@ body.dev .devband { display: inline-block; }
 body.anim { transition: grid-template-columns .2s ease; }
 body.rail { grid-template-columns: var(--rail) 1fr; }
 aside { overflow: hidden; }
-body.rail aside { padding-left: 10px; padding-right: 10px; }
+body.rail aside { padding-left: 10px; padding-right: 2px; }
 body.rail .navlabel { height: 0; padding: 0; margin: 9px 6px; overflow: hidden; border-top: 1px solid var(--line); }
 body.rail .navlabel > * { display: none; }
 body.rail nav button { justify-content: center; padding: 0; }
@@ -823,13 +857,15 @@ body.rail .forgeout .ic { width: 26px; height: 26px; } body.rail .forgeout .ic s
 .proj-term-wrap,
 .proj-htx,
 .proj-htx .xterm,
-.proj-htx .xterm-viewport { background: var(--term-bg); color: var(--term-fg); }
+.proj-htx .xterm .xterm-viewport,
+.proj-htx .xterm .xterm-screen,
+.proj-htx .xterm-scrollable-element { background: var(--term-bg); background-color: var(--term-bg); color: var(--term-fg); }
 .proj-htx { position: absolute; inset: 0; padding: 0; border: 0; outline: none; overflow: hidden; }
 .proj-htx[hidden] { display: none !important; }
 .proj-htx .xterm { height: 100%; width: 100%; box-sizing: border-box; padding: 0; border: 0; outline: none; }
 /* Kill native viewport gutter; keep it behind the scrollable clip port. */
-.proj-htx .xterm-viewport,
-.htx .xterm-viewport {
+.proj-htx .xterm .xterm-viewport,
+.htx .xterm .xterm-viewport {
   overflow: hidden !important; pointer-events: none; z-index: 0;
 }
 .proj-htx .xterm-scrollable-element,
@@ -849,7 +885,7 @@ body.rail .forgeout .ic { width: 26px; height: 26px; } body.rail .forgeout .ic s
   .proj-ide-main { min-height: 320px; }
 }
 
-.vm { margin-top: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 10px; }
+.vm { flex: none; margin-top: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 10px; }
 .vm-head { display: flex; align-items: center; gap: 7px; font-weight: 600; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
 [data-vm=running] .dot { background: var(--moss); box-shadow: 0 0 0 3px color-mix(in srgb, var(--moss) 25%, transparent); }
@@ -866,7 +902,7 @@ body.rail .forgeout .ic { width: 26px; height: 26px; } body.rail .forgeout .ic s
 
 /* --- main ----------------------------------------------------------------------------- */
 main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.toolbar { display: flex; align-items: center; gap: 10px; padding: 14px 26px 12px 20px; height: 62px; }
+.toolbar { display: flex; align-items: center; gap: 10px; padding: 14px 26px 12px var(--main-inline-start); height: 62px; }
 .toolbar h2 { font-size: var(--fs-title); letter-spacing: -.01em; }
 .toolbar .sub { color: var(--faint); font-size: var(--fs); }
 .toolbar .spacer { flex: 1; align-self: stretch; }
@@ -900,10 +936,10 @@ body.picking .ltabs { display: none; }
 .hright .vmode button svg { width: 14px; height: 14px; fill: currentColor; }
 /* Card grid for Containers and Images. */
 .ggrid-wrap { display: flex; flex-direction: column; gap: 8px; min-height: 0; outline: none; }
-.ggrid-tools { display: flex; align-items: center; gap: 8px; padding: 2px 20px 0; flex: none; }
+.ggrid-tools { display: flex; align-items: center; gap: 8px; padding: 2px 20px 0 var(--main-inline-start); flex: none; }
 .ggrid-tools .ckbox { width: 24px; height: 24px; }
 .ggrid-tools .lab { color: var(--muted); font-size: var(--fs-small); }
-.ggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: 14px; padding: 6px 20px 28px; align-content: start; outline: none; }
+.ggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: 14px; padding: 6px 20px 28px var(--main-inline-start); align-content: start; outline: none; }
 .ggrid-wrap > .ggrid { padding-top: 0; }
 /* Images list: only Name / Repository open the page; other cells look pickable. */
 table.pin tr[data-imgrow] { cursor: default; }
@@ -1158,6 +1194,44 @@ tr.prow .stripe { width: 300px; flex: none; }
 .pref .reg-t .tile { width: 24px; height: 24px; border-radius: 6px; }
 .pref .reg-t .tile svg { width: 14px; height: 14px; }
 .regform { display: grid; gap: 12px; }
+/* Settings → Registries: compact panes so the page fits without scrolling; tables scroll inside. */
+.reg-panes { gap: 14px; }
+.reg-pane { gap: 6px; }
+.reg-pane > h3 { line-height: 1.25; }
+.reg-pane > .muted { margin: 0; font-size: var(--fs-small); line-height: 1.35; }
+.reg-box { max-width: 640px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.reg-bar { display: flex; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line);
+           background: color-mix(in srgb, var(--raised) 65%, var(--panel)); }
+.reg-bar .field { flex: 1; min-width: 0; max-width: none; height: 28px; padding: 0 9px; border-radius: 6px; font: var(--fs-mono) var(--mono-font); }
+.reg-bar .btn { flex: none; height: 28px; padding: 0 10px; }
+.reg-bar .btn.primary { margin-inline-start: 2px; }
+.reg-scroll { max-height: 128px; overflow: auto; scrollbar-width: thin;
+              scrollbar-color: color-mix(in srgb, var(--text) 28%, transparent) transparent; }
+.reg-pane[data-reg="mirrors"] .reg-scroll { max-height: 148px; }
+.reg-scroll::-webkit-scrollbar { width: 6px; }
+.reg-scroll::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 28%, transparent); border-radius: 99px; }
+.reg-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.reg-table th { position: sticky; top: 0; z-index: 1; padding: 5px 8px; border-bottom: 1px solid var(--line);
+                background: var(--panel); box-shadow: 0 1px 0 var(--line); font-size: var(--fs-small); font-weight: 600;
+                color: var(--faint); text-transform: uppercase; letter-spacing: .04em; text-align: start; }
+.reg-table th.ck, .reg-table td.ck { width: 28px; padding: 0 0 0 6px; vertical-align: middle; }
+.reg-table th.ck .ckbox, .reg-table td.ck .ckbox { width: 22px; height: 22px; }
+.reg-table th.ord, .reg-table td.ord { width: 28px; text-align: center; padding-inline: 2px; }
+.reg-table th.act, .reg-table td.act { width: 56px; text-align: end; padding-inline: 4px 6px; }
+.reg-table td { padding: 0; border-bottom: 1px solid var(--line); vertical-align: middle; height: 30px; }
+.reg-table tr:last-child td { border-bottom: 0; }
+.reg-table tbody tr:hover td { background: var(--row-hover); }
+.reg-table tbody tr.chosen td { background: color-mix(in srgb, var(--blue) 8%, transparent); }
+.reg-table tbody tr.chosen:hover td { background: color-mix(in srgb, var(--blue) 12%, transparent); }
+.reg-table td.ord { color: var(--faint); font: 550 var(--fs-small) var(--ui-font); font-variant-numeric: tabular-nums; }
+.reg-table td.reg-cell { padding: 0 8px; }
+.reg-table td.reg-cell .mono { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                               color: var(--text); font-weight: 500; line-height: 30px; }
+.reg-table td.act .btn { height: 24px; padding: 0 7px; font-size: var(--fs-small); border: 0; background: transparent; color: var(--muted); }
+.reg-table td.act .btn:hover { color: var(--red-text); background: color-mix(in srgb, var(--red) 12%, transparent); }
+.reg-table td:has(.reg-empty) { height: auto; border-bottom: 0; }
+.reg-empty { display: grid; place-items: center; min-height: 52px; padding: 10px 12px; color: var(--muted); font-size: var(--fs-small); text-align: center; line-height: 1.35; }
+.reg-bar .btn[data-regbulkdel]:not(:disabled) { color: var(--red-text); }
 tr.prow .linkish:hover { text-decoration: underline; text-underline-offset: 3px; }
 tr.prow .btn svg { width: 12px; height: 12px; fill: currentColor; flex: none; }
 .toast.removed.undo { grid-template-columns: 46px 1fr auto; }
@@ -1168,7 +1242,7 @@ tr.prow .btn svg { width: 12px; height: 12px; fill: currentColor; flex: none; }
    the padding edge, so any top padding becomes a scroll "window" that leaks rows.
    overflow-anchor: none — pin-table morph/hover must not let scroll anchoring
    yank a panned-right Images list back to scrollLeft 0. */
-.content { flex: 1; overflow: auto; padding: 0 24px calc(20px + var(--hold, 0px)) 20px; overflow-anchor: none; }
+.content { flex: 1; overflow: auto; padding: 0 24px calc(20px + var(--hold, 0px)) var(--main-inline-start); overflow-anchor: none; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; }
 th { white-space: nowrap; text-align: left; font-size: var(--fs-small); font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: .05em;
      padding: 6px 10px; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; background: var(--bg);
@@ -1632,16 +1706,21 @@ tr.warnrow .name > div:last-child { min-width: 0; } tr.warnrow :is(.wtitle, .sub
 .plan .cmp-run { margin: 0 14px 8px; font: var(--fs-small)/1.5 var(--mono-font); color: var(--muted); white-space: pre-wrap; max-height: 120px; overflow: auto; }
 .plan .foot { padding: 10px 14px; border-top: 1px solid var(--line); color: var(--faint); font-size: var(--fs-small); }
 /* Logs */
+.cmp-logpane { display: flex; flex-direction: column; min-height: 0; gap: 0; }
+.cmp-logpane > .logbar { flex: none; flex-wrap: nowrap; min-width: 0; overflow-x: auto; }
 .cmp-logs { font: var(--fs-small)/1.65 var(--mono-font); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; height: 440px; overflow: auto; direction: ltr; }
+/* min-height:0 so a long log can't inflate the flex item past cmpFill's height. */
+.console.cmp-logs { height: 440px; min-height: 0; overflow: auto; }
 .cmp-logs .t { color: var(--faint); margin-inline-end: 8px; }
-/* Many compose services: one row, scroll sideways — don't wrap Refresh under the pills. */
+.cmp-logs .svc { margin-inline-end: 8px; font-weight: 600; }
+/* Many compose services: one row, scroll sideways — don't wrap tools under the pills. */
 .logbar:has(.cmp-logsvcs) { flex-wrap: nowrap; min-width: 0; gap: 10px; }
 .logbar:has(.cmp-logsvcs) > .btn, .logbar:has(.cmp-logsvcs) > button { flex: none; }
 .logbar .cmp-logsvcs {
   flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; align-items: center;
   overflow-x: auto; overflow-y: hidden;
-  /* Always reserve the scrollbar lane so it never covers the pill bottoms. */
-  padding-bottom: 10px; box-sizing: content-box;
+  /* Reserve a thin scrollbar lane so it never covers the pill bottoms. */
+  padding-bottom: 6px; box-sizing: content-box;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--text) 28%, transparent) color-mix(in srgb, var(--text) 6%, transparent);
@@ -2834,7 +2913,7 @@ button.st-chip { cursor: pointer; } button.st-chip:hover { border-color: color-m
 @keyframes wn-line { from { opacity: 0; transform: translateY(4px); } }
 @media (prefers-reduced-motion: reduce) { .wn-dialog, .wn-dialog * { animation: none !important; } .wn-spark { display: none; } }
 /* The import strip, a thin bar across the bottom of the lists, and its review window. */
-.impstrip { display: flex; align-items: center; gap: 10px; flex: none; height: 24px; padding: 0 6px 0 20px;
+.impstrip { display: flex; align-items: center; gap: 10px; flex: none; height: 24px; padding: 0 6px 0 var(--main-inline-start);
             border-top: 1px solid color-mix(in srgb, var(--sun) 30%, var(--line)); background: color-mix(in srgb, var(--sun) 6%, var(--panel)); animation: rise .2s ease-out; }
 .impstrip .is-text { flex: 1; min-width: 0; color: var(--muted); font-size: var(--fs-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .impstrip .is-text b { color: var(--text); font-weight: 600; }
@@ -3313,7 +3392,7 @@ nav .sh-globes .g { box-shadow: 0 0 0 1.5px var(--side); background: color-mix(i
 .sh-mmain b span.ext-tag { font: 600 var(--fs-small) var(--ui-font); color: var(--ext-text); overflow: visible; }
 @media (prefers-reduced-motion: reduce) { .sh-row.ext .sh-ic::after, .sh-mrow.ext .sh-ic::after { animation: none; } }
 /* The pane under the Share view: one connection's requests. */
-main > .sh-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4px 24px 0 20px; animation: sh-fade .15s ease-out; }
+main > .sh-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4px 24px 0 var(--main-inline-start); animation: sh-fade .15s ease-out; }
 .content[hidden] { display: none; }
 /* The log: compact, so a laptop screen holds plenty of it. */
 .sh-pane th { padding: 4px 8px; font-size: var(--fs-small); }
@@ -3691,7 +3770,8 @@ main { position: relative; }
 .htsplit.v > .htdiv { height: 4px; cursor: row-resize; }
 .htdiv::after { content: ""; position: absolute; inset: -3px; }
 .htdiv:hover, .htdiv.drag { background: var(--blue); }
-.htpane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
+/* term-bg fills zoom / fit gaps so light theme never shows a black strip under the canvas. */
+.htpane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--term-bg); }
 .htpt { flex: none; height: 20px; display: none; align-items: center; gap: 6px; padding: 0 8px; font-size: var(--fs-small); color: var(--faint); border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); white-space: nowrap; overflow: hidden; }
 .htbody.many .htpt { display: flex; }
 .htname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -3706,8 +3786,12 @@ main { position: relative; }
 /* xterm measures the page in pixels: the window's text size (zoom on the
    body) is undone here, and the terminal has its own size instead. */
 .htx { flex: 1; min-height: 0; min-width: 0; padding: 0; overflow: hidden; zoom: var(--ht-unzoom, 1); background: var(--term-bg); }
-.htx .xterm { height: 100%; width: 100%; box-sizing: border-box; padding: 0; border: 0; outline: none; background: var(--term-bg); color: var(--term-fg); }
-.htx .xterm-viewport { background: var(--term-bg); }
+.htx .xterm { height: 100%; width: 100%; box-sizing: border-box; padding: 0; border: 0; outline: none; background: var(--term-bg); background-color: var(--term-bg); color: var(--term-fg); }
+/* Beat xterm.css `.xterm .xterm-viewport { background:#000 }` (later <style>, same
+   specificity would leave a black band under the canvas in light theme). */
+.htx .xterm .xterm-viewport,
+.htx .xterm .xterm-screen,
+.htx .xterm-scrollable-element { background: var(--term-bg); background-color: var(--term-bg); }
 .htmsg { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); max-width: 80%; text-align: center; color: var(--muted); }
 .htmsg b { display: block; color: var(--text); margin-bottom: 4px; }
 .htpop, .htmenu { position: absolute; z-index: 30; top: 30px; background: var(--raised); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 14px 40px rgb(0 0 0 / .45); }
@@ -3833,6 +3917,14 @@ tr.usb-more > td { padding: 0; background: var(--panel); }
 [dir=rtl] :is(.crumb > span[aria-hidden], .sh-chev, tr.group .chev, .ctx-flow .arr, .port-row .arrow, .wn-arrow) { display: inline-block; transform: scaleX(-1); }
 </style>
 <style>/*XTERM_CSS*/</style>
+<style>
+/* Must follow xterm.css: viewport defaults to #000 and would paint light-theme gaps black. */
+.htx .xterm .xterm-viewport, .htx .xterm .xterm-screen, .htx .xterm-scrollable-element,
+.proj-htx .xterm .xterm-viewport, .proj-htx .xterm .xterm-screen, .proj-htx .xterm-scrollable-element {
+  background: var(--term-bg) !important; background-color: var(--term-bg) !important; color: var(--term-fg);
+}
+.htx .composition-view, .proj-htx .composition-view { background: var(--term-bg) !important; color: var(--term-fg) !important; }
+</style>
 </head>
 <body data-vm="stopped">
 
@@ -3851,7 +3943,8 @@ tr.usb-more > td { padding: 0; background: var(--panel); }
 </header>
 
 <aside>
-
+  <div class="side-nav">
+  <div class="side-nav-body">
   <div class="navlabel" id="docker-label"><span data-i18n="Docker">Docker</span><button class="kwrench" id="theme-toggle"><svg class="i" viewBox="0 0 256 256"></svg></button></div>
   <nav>
     <button data-view="containers"><svg class="i" viewBox="0 0 256 256" data-ph="cube"></svg><span class="lbl" data-i18n="Containers">Containers</span><span class="count" id="n-containers">0</span></button>
@@ -3877,6 +3970,9 @@ tr.usb-more > td { padding: 0; background: var(--panel); }
     <button data-view="notes"><svg class="i" viewBox="0 0 256 256" data-ph="notepad"></svg><span class="lbl" data-i18n="Notes">Notes</span></button>
     <button data-view="settings"><svg class="i" viewBox="0 0 256 256" data-ph="gear"></svg><span class="lbl" data-i18n="Settings">Settings</span></button>
   </nav>
+  </div>
+  <div class="side-nav-bar" aria-hidden="true" hidden><div class="side-nav-thumb"></div></div>
+  </div>
 
   <section class="vm">
     <div class="vm-head"><i class="dot"></i><span id="vm-name">Linux VM</span><span id="vm-state">Stopped</span></div>
@@ -4129,7 +4225,7 @@ const VM = LINUX ? "Engine" : "Linux VM";
 const shareOn = () => !!(ui.status?.share ?? ui.status?.dev);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-const ui = { acting: new Map(), gacting: new Map(), running: new Set(), launched: new Map(), runWatch: new Map(), need: null, probed: new Map(), probing: new Set(), why: new Map(), startErr: {}, fixed: null, openTab: null, listening: new Map(), starting: new Map(), scans: new Map(), scanf: { sev: "", fix: false, own: false }, view: "containers", vm: "stopped", containers: [], images: [], volumes: [], volSizes: {}, volSizesLoading: false, volSizesAt: 0, volSizesKey: "", volSizesInFlight: 0, networks: [], sort: { images: { key: "pulled", desc: true } }, filter: "", suffix: "kiri.localhost", collapsed: new Set(), res: null, resDraft: {}, storage: null, stErr: "", stReclaiming: false, stReclaimed: null, stPruning: false, stPruned: null, bset: null, bsetDraft: null, vmnet: null, shellPath: null, shellPathBusy: false, proxy: null, pxDraft: {}, rports: null, rpDraft: {}, rpAt: 0, regcfg: null, regBase: null, regDraft: { insecure: [], mirrors: [] }, regAdd: { insecure: "", mirrors: "" }, dockersock: null, sockTaking: false, ctxSwitching: false,
+const ui = { acting: new Map(), gacting: new Map(), running: new Set(), launched: new Map(), runWatch: new Map(), need: null, probed: new Map(), probing: new Set(), why: new Map(), startErr: {}, fixed: null, openTab: null, listening: new Map(), starting: new Map(), scans: new Map(), scanf: { sev: "", fix: false, own: false }, view: "containers", vm: "stopped", containers: [], images: [], volumes: [], volSizes: {}, volSizesLoading: false, volSizesAt: 0, volSizesKey: "", volSizesInFlight: 0, networks: [], sort: { images: { key: "pulled", desc: true } }, filter: "", suffix: "kiri.localhost", collapsed: new Set(), res: null, resDraft: {}, storage: null, stErr: "", stReclaiming: false, stReclaimed: null, stPruning: false, stPruned: null, bset: null, bsetDraft: null, vmnet: null, shellPath: null, shellPathBusy: false, proxy: null, pxDraft: {}, rports: null, rpDraft: {}, rpAt: 0, regcfg: null, regBase: null, regDraft: { insecure: [], mirrors: [] }, regAdd: { insecure: "", mirrors: "" }, regSel: { insecure: new Set(), mirrors: new Set() }, dockersock: null, sockTaking: false, ctxSwitching: false,
   imp: { sources: null, source: null, inv: null, picked: { images: new Set(), volumes: new Set(), containers: new Set() }, steps: {}, running: false, summary: "" },
   upd: null, updGateLeft: false, engineStale: null, staleHidden: false, restarting: null,
   forgeCheck: null, forgeUpdating: false, forgeUpdatingTarget: "", forgeCardHidden: false, forgeHiddenVer: "", forgeSnoozing: false, forgeJustUpdated: null,
@@ -5155,10 +5251,11 @@ function updateLogCount(el, countId, d) {
   cnt.textContent = d.logFilter || d.logLevel ? tr("{showing} of {all} lines", { showing: showing.toLocaleString(), all: all.toLocaleString() }) : tr("{all} lines", { all: all.toLocaleString() });
 }
 function appendLogParts(el, countId, d, partial, nextN, parts) {
+  if (!d) return;
   const newest = Boolean(d.logNewest);
   const pinned = newest ? el.scrollTop < 40 : el.scrollHeight - el.scrollTop - el.clientHeight < 40;
   const prevHeight = el.scrollHeight, prevTop = el.scrollTop;
-  const filter = d.logFilter.toLowerCase(), level = d.logLevel;
+  const filter = (d.logFilter || "").toLowerCase().trim(), level = d.logLevel;
   const frag = document.createDocumentFragment();
   let addedShown = 0;
   for (const p of parts) {
@@ -5167,11 +5264,7 @@ function appendLogParts(el, countId, d, partial, nextN, parts) {
     partial[key] = lines.pop();
     for (const line of lines) {
       const div = document.createElement("div");
-      const lvl = levelOf(line);
-      div.dataset.lvl = lvl || "none";
-      if (lvl && lvl !== "info") div.className = `lvl-${lvl}`;
-      else if (p.e) div.className = "err";
-      div.textContent = line || " ";
+      styleLogLine(div, line || " ", p.e, d.logFilter);
       div.dataset.n = nextN();
       if (shown(div, filter, level)) addedShown++;
       else div.classList.add("hide");
@@ -5196,27 +5289,39 @@ function appendLogParts(el, countId, d, partial, nextN, parts) {
   updateLogCount(el, countId, d);
 }
 const logEsc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-/* Timestamp + level tokens coloured; optional find hits marked. */
+/* Find hits first (plain escaped text), then colour timestamps / levels — so a
+   query like "warn" can't chew through class names such as log-lv-warn. */
 function paintLog(line, filter) {
   let s = logEsc(line || " ");
-  s = s.replace(/(\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?\]?)/g, '<span class="log-ts">$1</span>');
-  s = s.replace(/\b(ERROR|FATAL|PANIC|CRIT(?:ICAL)?|EMERG|ALERT|SEVERE|Exception|ERR)\b/gi, '<span class="log-lv log-lv-error">$1</span>');
-  s = s.replace(/\b(WARN(?:ING)?)\b/gi, '<span class="log-lv log-lv-warn">$1</span>');
-  s = s.replace(/\b(INFO|NOTICE)\b/gi, '<span class="log-lv log-lv-info">$1</span>');
-  s = s.replace(/\b(DEBUG|TRACE|VERBOSE)\b/gi, '<span class="log-lv log-lv-debug">$1</span>');
   if (filter) {
     const q = filter.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     s = s.replace(new RegExp(q, "gi"), (m) => `<mark class="log-hit">${m}</mark>`);
   }
+  const inTag = (i) => {
+    const lt = s.lastIndexOf("<", i), gt = s.lastIndexOf(">", i);
+    return lt > gt;
+  };
+  const wrap = (re, cls) => {
+    s = s.replace(re, (m, ...rest) => {
+      const offset = rest[rest.length - 2];
+      if (typeof offset === "number" && inTag(offset)) return m;
+      return `<span class="${cls}">${m}</span>`;
+    });
+  };
+  wrap(/(\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?\]?)/g, "log-ts");
+  wrap(/\b(ERROR|FATAL|PANIC|CRIT(?:ICAL)?|EMERG|ALERT|SEVERE|Exception|ERR)\b/gi, "log-lv log-lv-error");
+  wrap(/\b(WARN(?:ING)?)\b/gi, "log-lv log-lv-warn");
+  wrap(/\b(INFO|NOTICE)\b/gi, "log-lv log-lv-info");
+  wrap(/\b(DEBUG|TRACE|VERBOSE)\b/gi, "log-lv log-lv-debug");
   return s;
 }
-function styleLogLine(div, line, errStream) {
+function styleLogLine(div, line, errStream, filter) {
   const lvl = levelOf(line);
   div.dataset.raw = line || " ";
   div.dataset.lvl = lvl || "none";
   if (errStream) div.dataset.err = "1";
   div.className = lvl ? `lvl-${lvl}` : (div.dataset.err === "1" ? "err" : "");
-  div.innerHTML = paintLog(line, (ui.detail?.logFilter || "").trim());
+  div.innerHTML = paintLog(line, (filter ?? ui.detail?.logFilter ?? "").trim());
 }
 function logVisibleHits() {
   return [...logEl.children].filter((x) => !x.classList.contains("hide") && x.querySelector(".log-hit"));
@@ -5309,51 +5414,27 @@ function copyLogs(btn) {
   send("term", { name: "copy", value: text });
   if (btn) copiedBtn(btn);
 }
+/* ⌘A / Ctrl+A and ⌘C / Ctrl+C inside Logs stay in the console (body is user-select:none). */
+document.addEventListener("keydown", (ev) => {
+  const mod = WIN || LINUX ? ev.ctrlKey && !ev.metaKey : ev.metaKey && !ev.ctrlKey;
+  if (!mod || ev.altKey) return;
+  const key = ev.key.toLowerCase();
+  if (ev.target.closest?.("input, textarea, select, [contenteditable]")) return;
+  if (ui.detail?.tab !== "logs" || !logEl.isConnected) return;
+  if (key === "a" && !ev.shiftKey) { ev.preventDefault(); selectAllLogs(); return; }
+  if (key === "c" && logSelecting()) { ev.preventDefault(); copyLogs(); }
+});
 function addLogs(parts) {
-  const nearEnd = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 48;
-  const filter = (ui.detail.logFilter || "").toLowerCase().trim(), level = ui.detail.logLevel;
-  const selecting = logSelecting();
-
-  const frag = document.createDocumentFragment();
-  let addedShown = 0;
-  for (const p of parts) {
-    const key = Boolean(p.e);
-    const lines = ((partial[key] || "") + p.t.replace(ansi, "").replace(/\r\n/g, "\n")).split("\n");
-    partial[key] = lines.pop();
-    for (const line of lines) {
-      const div = document.createElement("div");
-      const lvl = levelOf(line);
-      div.dataset.lvl = lvl || "none";
-      if (lvl && lvl !== "info") div.className = `lvl-${lvl}`;
-      else if (p.e) div.className = "err";
-      div.textContent = line || " ";
-      div.dataset.n = nextN();
-      if (shown(div, filter, level)) addedShown++;
-      else div.classList.add("hide");
-      if (newest) frag.prepend(div);
-      else frag.append(div);
-    }
-  }
-  el._shown = (el._shown ?? el.childElementCount) + addedShown;
-  if (newest) el.prepend(frag);
-  else el.append(frag);
-  while (el.childElementCount > LOG_MAX) {
-    const drop = newest ? el.lastElementChild : el.firstElementChild;
-    if (!drop.classList.contains("hide")) el._shown--;
-    drop.remove();
-  }
-  if (newest) {
-    if (d.follow && (pinned || parts.length > 50)) el.scrollTop = 0;
-    else if (prevTop > 0) el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
-  } else if (d.follow && pinned || d.follow && parts.length > 50) {
-    el.scrollTop = el.scrollHeight;
-  }
-  updateLogCount(el, countId, d);
+  if (!ui.detail) return;
+  appendLogParts(logEl, "log-count", ui.detail, ui.partial, () => ++ui.logN, parts);
 }
 function applyLogFilter(el, countId, d) {
-  const f = d.logFilter.toLowerCase();
+  if (!d) return;
+  const f = (d.logFilter || "").toLowerCase().trim();
   let visCount = 0;
   for (const div of el.children) {
+    const raw = div.dataset.raw || div.textContent;
+    styleLogLine(div, raw, div.dataset.err === "1", d.logFilter);
     const vis = shown(div, f, d.logLevel);
     div.classList.toggle("hide", !vis);
     if (vis) visCount++;
@@ -5391,9 +5472,6 @@ function clearLogConsole(el, countId, d, partial, resetN) {
   resetN();
   updateLogCount(el, countId, d);
 }
-function logCount() { updateLogCount(logEl, "log-count", ui.detail); }
-function addLogs(parts) { appendLogParts(logEl, "log-count", ui.detail, ui.partial, () => ++ui.logN, parts); }
-function filterLogs() { applyLogFilter(logEl, "log-count", ui.detail); }
 
 
 /* The prompt, as a shell shows it: user@host:dir# (or $ for other users).
@@ -5559,7 +5637,7 @@ function paintDetailChrome(c, d, body) {
   while (tmp.firstChild) content.insertBefore(tmp.firstChild, body);
 }
 function bindLogBar(d) {
-  $("log-filter").addEventListener("input", (ev) => { d.logFilter = ev.target.value; d.logHit = 0; scheduleFilterLogs(); });
+  $("log-filter").addEventListener("input", (ev) => { d.logFilter = ev.target.value; d.logHit = 0; filterLogs(); });
   $("log-filter").addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") { ev.preventDefault(); jumpLogHit(ev.shiftKey ? -1 : 1); }
     else if (ev.key === "F3") { ev.preventDefault(); jumpLogHit(ev.shiftKey ? -1 : 1); }
@@ -5635,6 +5713,7 @@ function renderDetail() {
       <label class="toggle" title="${tr("Wrap lines")}"><input type="checkbox" id="log-wrap"${d.logWrap !== false ? " checked" : ""}> ${tr("Wrap lines")}</label>
       <label class="toggle"><input type="checkbox" id="log-follow"${d.follow ? " checked" : ""}> ${tr("Follow")}</label>
       <button type="button" class="btn sm" id="log-jump" data-logjump${atEnd || d.follow ? " hidden" : ""}>${tr("Jump to latest")}</button>
+      ${logSortBtn(d.logNewest, "data-logsort")}
       ${btn("Copy", "data-logcopy")}
       ${btn("Clear", "data-logclear")}
       <button type="button" class="btn sm" data-logopen title="${tr("Open log file")}" aria-label="${tr("Open log file")}"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH.folder}"/></svg>${tr("Open log file")}</button></div>`;
@@ -6806,6 +6885,25 @@ function renderStorageUnavailable() {
     </div></div></div>`;
 }
 
+/* Windows: where ext4.vhdx lives (Lxss BasePath / storage.json). Move… uses
+   wsl --manage --move; Change… above can also relocate the same folder. */
+function storageLinuxDiskRow(s, moving) {
+  if (!WIN) return "";
+  const diskPath = s.path || ui.res?.disk_path || "";
+  const diskSize = s.disk_host != null ? size(s.disk_host) : (typeof ui.res?.disk_bytes === "number" ? size(ui.res.disk_bytes) : "");
+  const movable = !!(diskPath && s.state !== "unavailable" && !s.env);
+  const diskMoving = !!(ui.res?.disk_moving || moving);
+  const vhdx = '<span class="mono">ext4.vhdx</span>';
+  const d = diskPath
+    ? tr("Images and containers live in the virtual disk at this path ({size}). Moving it shuts down every WSL distro, then restarts Kiri.", { size: diskSize || "—" })
+    : tr("The Linux virtual disk path is not available yet.");
+  const pathHtml = diskPath ? `<span class="mono st-path" title="${esc(diskPath)}">${esc(diskPath)}</span>` : "";
+  const ctl = movable
+    ? `<span class="st-acts"><button class="btn" data-movedisk${diskMoving ? " disabled" : ""}>${diskMoving ? tr("Moving…") : tr("Move…")}</button></span>`
+    : "";
+  return `<div class="pref st-pref"><span class="t">${tr("Linux disk")}</span><span class="d num">${d}${pathHtml ? `<br>${pathHtml}` : ""} · ${vhdx}</span>${ctl}</div>`;
+}
+
 function storageDiskRow(s, moving) {
   if (LINUX) {
     return `<div class="pref"><span class="t">${tr("VM disk space")}</span>
@@ -7006,6 +7104,7 @@ function storagePane() {
     ${progressBox}
     ${errBox}
     ${oldRow}
+    ${!unavail ? storageLinuxDiskRow(s, moving) : ""}
     ${!unavail ? storageDiskRow(s, moving) : ""}
     ${!unavail ? storagePruneRow(moving) : ""}
     <div class="pref st-pref">
@@ -7080,25 +7179,53 @@ function routerPortsPref() {
       <div class="rports">${field("http", "HTTP")}${field("https", "HTTPS")}<button class="btn primary" data-saverp${rpChanged() ? "" : " disabled"}>${tr("Change ports")}</button></div></div>
     <p class="muted rp-notes">${notes.length ? notes.join(" ") + " " : ""}${tr("A container that publishes one of these ports gets it; names on that port pause until it lets go.")}</p>`;
 }
+function regSelPrune(k) {
+  const keep = new Set(ui.regDraft[k] || []);
+  ui.regSel[k] = new Set([...ui.regSel[k]].filter((v) => keep.has(v)));
+}
+function regPickMark(k, v) {
+  const on = ui.regSel[k].has(v);
+  return `<span class="ckbox" data-regpick="${k}" data-regval="${esc(v)}" role="checkbox" tabindex="0" aria-checked="${on}" aria-label="${tr("Select")}" title="${tr("Select")}"><span class="cb${on ? " all" : ""}" aria-hidden="true">${on ? CHECK : ""}</span></span>`;
+}
+function regPickAllMark(k) {
+  const draft = ui.regDraft[k] || [], n = [...ui.regSel[k]].filter((v) => draft.includes(v)).length;
+  if (!draft.length) return "";
+  const st = !n ? "" : n === draft.length ? "all" : "some";
+  const label = st === "all" ? tr("Clear the selection") : tr("Select all {n}", { n: draft.length });
+  return `<span class="ckbox" data-regall="${k}" role="checkbox" tabindex="0" aria-checked="${st === "all" ? "true" : st ? "mixed" : "false"}" aria-label="${label}" title="${label}"><span class="cb ${st}" aria-hidden="true">${st === "all" ? CHECK : ""}</span></span>`;
+}
 function regListPane(k) {
   const c = ui.regcfg, title = k === "insecure" ? tr("Insecure registries") : tr("Registry mirrors");
   if (!c) return `<div class="pane"><h3>${title}</h3><p class="muted">${tr("Loading…")}</p></div>`;
   if (c.error) return `<div class="pane"><h3>${title}</h3><p class="muted">${tr("Start Kiri to change its registry settings. ({error})", { error: esc(c.error) })}</p></div>`;
-  const draft = ui.regDraft[k];
-  const rows = draft.length
-    ? draft.map((v, i) => `<div class="pref"><span class="t mono">${esc(v)}</span><button class="btn" data-regdel="${k}:${i}">${tr("Remove")}</button></div>`).join("")
-    : `<p class="muted">${k === "insecure" ? tr("None: every registry is checked over HTTPS.") : tr("No mirrors yet: Docker Hub images come from Docker Hub itself.")}</p>`;
+  regSelPrune(k);
+  const draft = ui.regDraft[k], sel = ui.regSel[k];
   const changed = JSON.stringify(draft) !== JSON.stringify(c[REG_KEY[k]] || []);
   const about = k === "insecure"
     ? tr("Registries reached without a verified certificate (self-signed, or plain HTTP). Kiri tries HTTPS without checking the certificate, then HTTP. Only the hosts and networks listed; every other registry is checked as usual.")
     : tr("Docker Hub images pull through these in order; the first that has the image answers, and Docker Hub itself is the fallback. Other registries are pulled directly.");
   const label = k === "insecure" ? tr("Host or network") : tr("Mirror address");
   const hint = k === "insecure" ? "registry.lan:5000" : "MIRROR_URL";
+  const empty = k === "insecure" ? tr("None: every registry is checked over HTTPS.") : tr("No mirrors yet: Docker Hub images come from Docker Hub itself.");
+  const headCk = regPickAllMark(k);
+  const body = draft.length
+    ? draft.map((v, i) => `<tr class="${sel.has(v) ? "chosen" : ""}"><td class="ck">${regPickMark(k, v)}</td><td class="ord">${i + 1}</td><td class="reg-cell"><span class="mono" title="${esc(v)}">${esc(v)}</span></td><td class="act"><button class="btn" data-regdel="${k}:${i}">${tr("Remove")}</button></td></tr>`).join("")
+    : `<tr><td colspan="4"><div class="reg-empty">${empty}</div></td></tr>`;
   const foot = k === "mirrors" ? `<p class="muted">${tr("Kept in {path} with Docker's names, for docker pull, push, login and build. Docker Desktop's file is left alone.", { path: `<span class="mono">${esc(c.path || "~/.kiri/daemon.json")}</span>` })}</p>${(c.problems || []).map((x) => `<p class="muted" role="alert">${tr("Skipped: {problem}", { problem: esc(x) })}</p>`).join("")}` : "";
-  return `<div class="pane"><h3>${title}</h3>
+  const nSel = sel.size;
+  return `<div class="pane reg-pane" data-reg="${k}"><h3>${title}</h3>
     <p class="muted">${about}</p>
-    ${rows}
-    <div class="res-foot" style="margin-top:14px"><input class="field mono" id="reg-${k}" style="flex:1;max-width:420px" aria-label="${label}" value="${esc(ui.regAdd[k])}" placeholder="${hint}" spellcheck="false" autocomplete="off"><button class="btn" data-regadd="${k}">${tr("Add")}</button><span style="flex:1"></span><button class="btn primary" data-regsave="${k}"${changed ? "" : " disabled"}>${tr("Save")}</button></div>
+    <div class="reg-box">
+      <div class="reg-bar">
+        <input class="field mono" id="reg-${k}" aria-label="${label}" value="${esc(ui.regAdd[k])}" placeholder="${hint}" spellcheck="false" autocomplete="off">
+        <button class="btn" data-regadd="${k}">${tr("Add")}</button>
+        <button class="btn" data-regbulkdel="${k}"${nSel ? "" : " disabled"}>${tr("Delete")}${nSel ? ` (${nSel})` : ""}</button>
+        <button class="btn primary" data-regsave="${k}"${changed ? "" : " disabled"}>${tr("Save")}</button>
+      </div>
+      <div class="reg-scroll" data-regscroll="${k}">
+        <table class="reg-table"><thead><tr><th class="ck">${headCk}</th><th class="ord">#</th><th>${label}</th><th class="act"></th></tr></thead><tbody>${body}</tbody></table>
+      </div>
+    </div>
     ${foot}</div>`;
 }
 function regListAdd(k) {
@@ -7106,6 +7233,25 @@ function regListAdd(k) {
   if (!v) return;
   if (!ui.regDraft[k].includes(v)) ui.regDraft[k].push(v);
   ui.regAdd[k] = "";
+  render();
+}
+function regListBulkDel(k) {
+  const sel = ui.regSel[k];
+  if (!sel.size) return;
+  ui.regDraft[k] = ui.regDraft[k].filter((v) => !sel.has(v));
+  sel.clear();
+  render();
+}
+function regListToggle(k, v) {
+  const sel = ui.regSel[k];
+  if (sel.has(v)) sel.delete(v); else sel.add(v);
+  render();
+}
+function regListToggleAll(k) {
+  const draft = ui.regDraft[k], sel = ui.regSel[k];
+  if (!draft.length) return;
+  if (sel.size === draft.length && draft.every((v) => sel.has(v))) sel.clear();
+  else draft.forEach((v) => sel.add(v));
   render();
 }
 
@@ -7219,7 +7365,7 @@ function renderSettings() {
       <span class="d">${tr("Stops the engine, removes Kiri's background service, CLI links and shell profile entries, and restores your previous Docker context ({cmd}).", { cmd: '<span class="mono">kiri setup --uninstall</span>' })}</span>
       <span class="pact"><button class="btn danger" data-uninstall>${tr("Uninstall Kiri…")}</button></span></div>` : ""}</div>`;
   };
-  const body = prefs.tab === "diagnostics" ? diagPane() : prefs.tab === "about" ? aboutPane() : prefs.tab === "domains" ? domainsPane() : prefs.tab === "resources" ? `<div class="panes">${enginePane()}${resourcesPane()}${wslPane()}</div>` : prefs.tab === "storage" ? storagePane() : prefs.tab === "network" ? networkPane() : prefs.tab === "builds" ? buildsPane() : prefs.tab === "registries" ? `<div class="panes">${loginsOn() ? registriesPane() : ""}${regListPane("insecure")}${regListPane("mirrors")}</div>` : prefs.tab === "kubernetes" ? kubernetesPane() : prefs.tab === "import" ? importPane() : appearancePane();
+  const body = prefs.tab === "diagnostics" ? diagPane() : prefs.tab === "about" ? aboutPane() : prefs.tab === "domains" ? domainsPane() : prefs.tab === "resources" ? `<div class="panes">${enginePane()}${resourcesPane()}${wslPane()}</div>` : prefs.tab === "storage" ? storagePane() : prefs.tab === "network" ? networkPane() : prefs.tab === "builds" ? buildsPane() : prefs.tab === "registries" ? `<div class="panes reg-panes">${loginsOn() ? registriesPane() : ""}${regListPane("insecure")}${regListPane("mirrors")}</div>` : prefs.tab === "kubernetes" ? kubernetesPane() : prefs.tab === "import" ? importPane() : appearancePane();
   const html = `<div class="settings"><div class="tabs">${tab("appearance", "textaa", tr("Appearance"))}${tab("resources", "stack", tr("Resources"))}${tab("storage", "harddrive", tr("Storage"))}${tab("network", "globe", tr("Network"))}${tab("builds", "hammer", tr("Builds"))}${tab("registries", "lock", tr("Registries"))}${tab("kubernetes", "pods", "Kubernetes")}${tab("import", "stack", tr("Import"))}${tab("domains", "network", tr("Domains"))}${tab("diagnostics", "bug", tr("Diagnostics"))}${tab("about", "info", tr("About"))}</div>
     <div class="settings-body">${body}</div></div>`;
 
@@ -7233,6 +7379,7 @@ function renderSettings() {
   const tscroll = c.querySelector(".settings .tabs")?.scrollTop || 0;
   const bscroll = sameTab ? (c.querySelector(".settings-body")?.scrollTop || 0) : 0;
   const ilistScrolls = sameTab ? [...c.querySelectorAll(".ilist")].map((x) => x.scrollTop) : [];
+  const regScrolls = sameTab ? Object.fromEntries([...c.querySelectorAll("[data-regscroll]")].map((x) => [x.dataset.regscroll, x.scrollTop])) : {};
   const crashScrolls = new Map();
   if (sameTab) for (const x of c.querySelectorAll("pre.dg-stack[data-crashstack]")) crashScrolls.set(x.dataset.crashstack, [x.scrollTop, x.scrollLeft]);
   const kept = signinKeep(c);
@@ -7241,6 +7388,7 @@ function renderSettings() {
   if (tscroll) c.querySelector(".settings .tabs").scrollTop = tscroll;
   if (bscroll) c.querySelector(".settings-body").scrollTop = bscroll;
   if (ilistScrolls.length) [...c.querySelectorAll(".ilist")].forEach((x, i) => { if (ilistScrolls[i]) x.scrollTop = ilistScrolls[i]; });
+  for (const [k, top] of Object.entries(regScrolls)) { const el = c.querySelector(`[data-regscroll="${k}"]`); if (el && top) el.scrollTop = top; }
   if (crashScrolls.size) for (const x of c.querySelectorAll("pre.dg-stack[data-crashstack]")) {
     const s = crashScrolls.get(x.dataset.crashstack);
     if (s) { x.scrollTop = s[0]; x.scrollLeft = s[1]; }
@@ -7265,6 +7413,15 @@ function renderSettings() {
   });
   mirrorsFieldBind($("px-mirrors"));
   mirrorsFieldRestore(mirrorsSnap);
+  for (const k of ["insecure", "mirrors"]) {
+    $(`reg-${k}`)?.addEventListener("input", (ev) => { ui.regAdd[k] = ev.target.value; });
+    $(`reg-${k}`)?.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); regListAdd(k); } });
+  }
+  for (const k of ["http", "https"]) $(`rp-${k}`)?.addEventListener("input", (ev) => {
+    ui.rpDraft[k] = ev.target.value;
+    const save = document.querySelector("#content [data-saverp]");
+    if (save) save.disabled = !rpChanged();
+  });
   $("reg-server")?.addEventListener("input", (ev) => { ui.reg.server = ev.target.value; regHintShow(); });
   document.querySelectorAll("#content [data-imp]").forEach((cb) => cb.addEventListener("change", (ev) => {
     pickChange(ev.target);
@@ -7730,7 +7887,9 @@ function groupActed(project) {
 // What each service is made of (its logo, language and role) is the engine's work
 // (ui/composetech.rs); the page only draws it. Each logo goes into the page once,
 // as a <symbol>, and every tile points at it.
-const cmp = { list: null, asked: 0, opening: null, failed: null, open: null, tab: "structure", file: null, draft: null, plan: null, seq: 0, applying: null, logs: null, logNewest: false, map: { z: null, focus: null, q: "" }, key: "", conflict: null, kept: null, unapplied: null, sig: "" };
+const cmp = { list: null, asked: 0, opening: null, failed: null, open: null, tab: "structure", sfilter: "all", logSvc: null,
+  logFilter: "", logLevel: "", logWrap: true, logFollow: true, logHit: 0, logHits: 0, logCleared: null,
+  file: null, draft: null, plan: null, seq: 0, applying: null, logs: null, logNewest: false, map: { z: null, focus: null, q: "" }, key: "", conflict: null, kept: null, unapplied: null, sig: "" };
 
 const LOGO_HEX = {};
 function cmpLogos(logos) {
@@ -7826,7 +7985,9 @@ function cmpOpen(name, focus = null) {
   // Not in the list we have (it started since): ask again, and open it once the list has it.
   if (cmp.list && !cmpProject(name)) { cmpAwait(name); if (ui.view !== "compose") show("compose"); else { cmp.open = null; render(); } return; }
   if (ui.view !== "compose") show("compose");
-  cmp.open = name; cmp.tab = "structure"; cmp.sfilter = "all"; cmp.logSvc = null; cmp.file = null; cmp.draft = null; cmp.plan = null; cmp.logs = null; cmp.key = ""; cmp.conflict = null; cmp.kept = null; cmp.gone = false; cmp.sig = "";
+  cmp.open = name; cmp.tab = "structure"; cmp.sfilter = "all"; cmp.logSvc = null;
+  cmp.logFilter = ""; cmp.logLevel = ""; cmp.logHit = 0; cmp.logHits = 0; cmp.logCleared = null;
+  cmp.file = null; cmp.draft = null; cmp.plan = null; cmp.logs = null; cmp.key = ""; cmp.conflict = null; cmp.kept = null; cmp.gone = false; cmp.sig = "";
   if (cmp.unapplied?.name !== name) cmp.unapplied = null;
   cmp.map = { z: null, focus, q: "" };
   send("composefile", { name });
@@ -8043,21 +8204,204 @@ function cmpTab(p) {
     el._svcHtml = svcHtml;
     spanRows(); fitColumns();
   } else if (cmp.tab === "logs") {
-    if (!cmp.logs) { send("composelogs", { name: p.name }); cmp.logs = { loading: true }; }
-    const lines = cmp.logs.lines || [], svcs = [...new Set(lines.map((l) => l.svc))];
-    const shown = cmp.logNewest ? [...lines].reverse() : lines;
-    const logHtml = `<div class="logbar"><span class="spacer" style="flex:1"></span>${logSortBtn(cmp.logNewest, "data-cmplogsort")}${btn(tr("Refresh"), "data-cmplogs")}</div><div class="cmp-logs">${cmp.logs.loading ? `<p>${cmpSpin()}</p>` : cmp.logs.error ? `<p class="warn">${esc(cmp.logs.error)}</p>` : !shown.length ? `<p class="muted">${tr("No logs yet.")}</p>`
-      : shown.map((l) => `<div><span class="t">${esc(l.t.slice(11, 19))}</span><span class="svc" style="color:var(--c${svcs.indexOf(l.svc) % 5})" title="${esc(l.svc)}">${esc(l.svc)}</span>${esc(l.text)}</div>`).join("")}</div>`;
-    if (logHtml === el._cmpLogHtml && el.querySelector(".cmp-logs")) return;
+    cmpDrawLogs(p, el);
+  } else cmpFileTab(p, el);
+}
+/* One service at a time (merged project logs are hard to read), with the same
+   find / level / wrap / follow / copy / clear / open-file bar as a container's Logs. */
+function cmpLogServices(p, lines) {
+  const fromFile = (p.services || []).map((s) => s.name);
+  const fromRun = ui.containers.filter((c) => cmpOf(c) === p.name).map((c) => c.Labels?.["com.docker.compose.service"]).filter(Boolean);
+  const fromMem = (p.containers || []).map((c) => c.service || c.name).filter(Boolean);
+  const fromLog = lines.map((l) => l.svc).filter(Boolean);
+  return [...new Set([...fromFile, ...fromRun, ...fromMem, ...fromLog])];
+}
+function cmpLogLineText(l) {
+  const t = (l.t || "").slice(11, 19), text = l.text || "";
+  return t ? `${t} ${text}` : text;
+}
+function cmpLogVisibleHits() {
+  const el = $("cmplog");
+  return el ? [...el.children].filter((x) => !x.classList.contains("hide") && x.querySelector(".log-hit")) : [];
+}
+function cmpLogCount() {
+  const el = $("cmplog"), cnt = $("cmplog-count");
+  if (!el || !cnt) return;
+  const all = el._all ?? 0;
+  const showing = [...el.children].filter((x) => x.dataset.n).length;
+  let text = (cmp.logFilter || cmp.logLevel)
+    ? tr("{showing} of {all} lines", { showing: showing.toLocaleString(), all: all.toLocaleString() })
+    : tr("{all} lines", { all: all.toLocaleString() });
+  if (cmp.logFilter && cmp.logHits > 0) text += ` · ${tr("{n} of {m}", { n: (cmp.logHit || 0) + 1, m: cmp.logHits })}`;
+  else if (cmp.logFilter && showing === 0) text += ` · ${tr("No matches")}`;
+  cnt.textContent = text;
+  const prev = $("cmplog-prev"), next = $("cmplog-next");
+  if (prev) prev.disabled = !cmp.logHits;
+  if (next) next.disabled = !cmp.logHits;
+}
+function jumpCmpLogHit(delta) {
+  const el = $("cmplog");
+  if (!el) return;
+  const hits = cmpLogVisibleHits();
+  cmp.logHits = hits.length;
+  if (!hits.length) { cmp.logHit = 0; cmpLogCount(); return; }
+  cmp.logHit = ((cmp.logHit || 0) + delta + hits.length * 10) % hits.length;
+  el.querySelectorAll(".log-hit.cur, .log-cur").forEach((x) => x.classList.remove("cur", "log-cur"));
+  const row = hits[cmp.logHit];
+  row.classList.add("log-cur");
+  row.querySelector(".log-hit")?.classList.add("cur");
+  row.scrollIntoView({ block: "center", behavior: "smooth" });
+  cmpLogCount();
+}
+function copyCmpLogs(btn) {
+  const el = $("cmplog");
+  if (!el) return;
+  const sel = getSelection();
+  let text = "";
+  if (sel && !sel.isCollapsed && el.contains(sel.anchorNode) && el.contains(sel.focusNode)) text = String(sel);
+  else text = [...el.children].filter((x) => !x.classList.contains("hide")).map((x) => x.dataset.raw ?? x.textContent).join("\n");
+  if (!text) return;
+  send("term", { name: "copy", value: text });
+  if (btn) copiedBtn(btn);
+}
+function cmpLogShownLines(p) {
+  const lines = cmp.logs?.lines || [];
+  const svc = cmp.logSvc;
+  let shown = svc ? lines.filter((l) => l.svc === svc) : lines;
+  // Clear keeps a watermark so Follow refresh can't bring the old lines back;
+  // only Refresh clears the watermark. Lines newer than the mark still appear.
+  const mark = cmp.logCleared;
+  if (mark && mark.name === p.name && mark.svc === svc) {
+    const after = mark.afterT || "";
+    shown = after ? shown.filter((l) => (l.t || "") > after) : [];
+  }
+  if (cmp.logNewest) shown = [...shown].reverse();
+  return shown;
+}
+function cmpLogFiltered(shown) {
+  const filter = (cmp.logFilter || "").toLowerCase().trim(), level = cmp.logLevel || "";
+  return {
+    allN: shown.length,
+    filter,
+    level,
+    filtered: shown.filter((l) => {
+      const raw = cmpLogLineText(l);
+      if (filter && !raw.toLowerCase().includes(filter)) return false;
+      if (level && levelOf(l.text || "") !== level) return false;
+      return true;
+    }),
+  };
+}
+function cmpLogBodyHtml(p) {
+  if (cmp.logs?.loading) return `<p class="muted">${cmpSpin()}</p>`;
+  if (cmp.logs?.error) return `<p class="warn">${esc(cmp.logs.error)}</p>`;
+  const lines = cmp.logs?.lines || [];
+  const svcs = cmpLogServices(p, lines);
+  if (!svcs.length) return `<p class="muted">${tr("No logs yet.")}</p>`;
+  const { allN, filter, level, filtered } = cmpLogFiltered(cmpLogShownLines(p));
+  const cleared = !!(cmp.logCleared && cmp.logCleared.name === p.name && cmp.logCleared.svc === cmp.logSvc);
+  if (!filtered.length) return `<p class="muted" data-all="${allN}">${filter || level || cleared ? tr("No matches") : tr("No logs yet.")}</p>`;
+  return filtered.map((l, i) => {
+    const raw = cmpLogLineText(l), lvl = levelOf(l.text || "");
+    return `<div class="${lvl ? `lvl-${lvl}` : ""}" data-n="${i + 1}" data-raw="${esc(raw)}" data-lvl="${lvl || "none"}">${paintLog(raw, (cmp.logFilter || "").trim())}</div>`;
+  }).join("");
+}
+/* Only the console: keeps the toolbar (and focus) while Find / Level change. */
+function cmpRefreshLogBody(opts = {}) {
+  const p = cmpProject(cmp.open), box = $("cmplog");
+  if (!p || cmp.tab !== "logs") return;
+  if (!box) { const tab = $("cmp-tab"); if (tab) { tab._cmpLogChrome = ""; cmpDrawLogs(p, tab); } return; }
+  const shown = cmpLogShownLines(p);
+  const { allN } = cmpLogFiltered(shown);
+  const lTop = box.scrollTop, lLeft = box.scrollLeft;
+  box.innerHTML = cmpLogBodyHtml(p);
+  box._all = allN;
+  box.classList.toggle("nowrap", cmp.logWrap === false);
+  const hits = cmpLogVisibleHits();
+  cmp.logHits = hits.length;
+  if (hits.length) {
+    cmp.logHit = Math.min(cmp.logHit || 0, hits.length - 1);
+    hits[cmp.logHit].classList.add("log-cur");
+    hits[cmp.logHit].querySelector(".log-hit")?.classList.add("cur");
+  } else cmp.logHit = 0;
+  cmpLogCount();
+  if (opts.follow || (cmp.logFollow !== false && opts.snap)) box.scrollTop = cmp.logNewest ? 0 : box.scrollHeight;
+  else if (opts.resetScroll) box.scrollTop = 0;
+  else { box.scrollTop = lTop; box.scrollLeft = lLeft; }
+}
+function cmpFollowArm() {
+  clearInterval(cmp._logFollowT);
+  cmp._logFollowT = 0;
+  if (cmp.logFollow === false || cmp.tab !== "logs" || !cmp.open) return;
+  cmp._logFollowT = setInterval(() => {
+    if (cmp.logFollow === false || cmp.tab !== "logs" || !cmp.open) { clearInterval(cmp._logFollowT); cmp._logFollowT = 0; return; }
+    send("composelogs", { name: cmp.open });
+  }, 2000);
+}
+function cmpDrawLogs(p, el) {
+  if (!cmp.logs) { send("composelogs", { name: p.name }); cmp.logs = { loading: true }; }
+  cmpFollowArm();
+  const lines = cmp.logs.lines || [];
+  const svcs = cmpLogServices(p, lines);
+  if (svcs.length && (!cmp.logSvc || !svcs.includes(cmp.logSvc))) cmp.logSvc = svcs[0];
+  const svc = cmp.logSvc;
+  const { allN } = cmpLogFiltered(cmpLogShownLines(p));
+  const pills = svcs.map((s, i) => `<button class="ltab" data-cmplogsvc="${esc(s)}" aria-pressed="${svc === s}"><i class="dot" style="background:var(--c${i % 5})"></i>${esc(s)}<span class="n">${lines.filter((l) => l.svc === s).length || ""}</span></button>`).join("");
+  const levels = LOG_LEVEL_OPTS();
+  const wrap = cmp.logWrap !== false, follow = cmp.logFollow !== false, level = cmp.logLevel || "";
+  const body = cmpLogBodyHtml(p);
+  // Toolbar markup is stable across Find/Level so morph can keep the focused field.
+  const chrome = `<div class="cmp-logpane">
+    <div class="logbar"><span class="ltabs cmp-logsvcs">${pills}</span></div>
+    <div class="logbar">
+      <input class="field" id="cmplog-filter" placeholder="${tr("Find in logs")}" spellcheck="false" value="${esc(cmp.logFilter || "")}" autocomplete="off">
+      <span class="lognav"><button type="button" class="btn sm" id="cmplog-prev" data-cmplognav="-1" title="${tr("Previous match")}" aria-label="${tr("Previous match")}">↑</button>
+      <button type="button" class="btn sm" id="cmplog-next" data-cmplognav="1" title="${tr("Next match")}" aria-label="${tr("Next match")}">↓</button></span>
+      <select id="cmplog-level" aria-label="${tr("Level")}">${levels.map(([v, l]) => `<option value="${v}"${level === v ? " selected" : ""}>${l}</option>`).join("")}</select>
+      <span class="logcount" id="cmplog-count"></span>
+      <span class="spacer" style="flex:1"></span>
+      <label class="toggle" title="${tr("Wrap lines")}"><input type="checkbox" id="cmplog-wrap"${wrap ? " checked" : ""}> ${tr("Wrap lines")}</label>
+      <label class="toggle"><input type="checkbox" id="cmplog-follow"${follow ? " checked" : ""}> ${tr("Follow")}</label>
+      ${btn(tr("Copy"), "data-cmplogcopy")}
+      ${btn(tr("Clear"), "data-cmplogclear")}
+      ${logSortBtn(cmp.logNewest, "data-cmplogsort")}
+      ${btn(tr("Refresh"), "data-cmplogs")}
+    </div>
+    <div class="console numbered cmp-logs${wrap ? "" : " nowrap"}" id="cmplog" role="log"></div>
+  </div>`;
+  if (chrome !== el._cmpLogChrome || !el.querySelector(".cmp-logs")) {
     const prev = el.querySelector(".cmp-logs"), lTop = prev?.scrollTop || 0, lLeft = prev?.scrollLeft || 0;
     const sortFlipped = cmp._logSortFlip; cmp._logSortFlip = false;
-    morph(el, logHtml);
-    el._cmpLogHtml = logHtml;
+    const followSnap = cmp._logFollowSnap; cmp._logFollowSnap = false;
+    morph(el, chrome);
+    el._cmpLogChrome = chrome;
     const now = el.querySelector(".cmp-logs");
-    cmpFill(now);
-    if (sortFlipped && now) { now.scrollTop = 0; now.scrollLeft = lLeft; }
-    else if (prev && now) { now.scrollTop = lTop; now.scrollLeft = lLeft; }
-  } else cmpFileTab(p, el);
+    if (now) {
+      now.innerHTML = body;
+      now._all = allN;
+      cmpFill(now);
+      el.querySelector(".cmp-logsvcs .ltab[aria-pressed=true]")?.scrollIntoView({ inline: "nearest", block: "nearest" });
+      if (sortFlipped) { now.scrollTop = 0; now.scrollLeft = lLeft; }
+      else if (followSnap && follow) now.scrollTop = cmp.logNewest ? 0 : now.scrollHeight;
+      else if (prev) { now.scrollTop = lTop; now.scrollLeft = lLeft; }
+      else if (follow && !cmp.logs.loading) now.scrollTop = cmp.logNewest ? 0 : now.scrollHeight;
+    }
+  } else {
+    const followSnap = cmp._logFollowSnap; cmp._logFollowSnap = false;
+    const sortFlipped = cmp._logSortFlip; cmp._logSortFlip = false;
+    cmpRefreshLogBody({ snap: followSnap, resetScroll: sortFlipped });
+    cmpFill($("cmplog"));
+    el.querySelector(".cmp-logsvcs .ltab[aria-pressed=true]")?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }
+  const hits = cmpLogVisibleHits();
+  cmp.logHits = hits.length;
+  if (hits.length) {
+    cmp.logHit = Math.min(cmp.logHit || 0, hits.length - 1);
+    $("cmplog")?.querySelectorAll(".log-hit.cur, .log-cur").forEach((x) => x.classList.remove("cur", "log-cur"));
+    hits[cmp.logHit].classList.add("log-cur");
+    hits[cmp.logHit].querySelector(".log-hit")?.classList.add("cur");
+  } else cmp.logHit = 0;
+  cmpLogCount();
 }
 
 // ---------- Structure: laid out left to right by what depends on what ----------
@@ -8153,7 +8497,12 @@ function cmpFill(el) {
   const c = $("content");
   if (!el) return;
   const cs = getComputedStyle(c), top = el.getBoundingClientRect().top - c.getBoundingClientRect().top + c.scrollTop;
-  el.style.height = `${Math.max(360, Math.floor(c.clientHeight - top - parseFloat(cs.paddingBottom || 0)))}px`;
+  const room = Math.floor(c.clientHeight - top - parseFloat(cs.paddingBottom || 0));
+  // Prefer the remaining space so two log toolbars don't force the page to scroll;
+  // keep a readable floor when the window is tall enough.
+  const h = room > 0 ? Math.max(Math.min(360, room), room) : 360;
+  el.style.height = el.style.maxHeight = `${h}px`;
+  el.style.minHeight = "0";
 }
 const cmpMapSize = () => cmpFill($("content").querySelector(".map"));
 // The file tab fills it too, except in a narrow window: there the plan sits under the editor and the page scrolls.
@@ -8397,7 +8746,19 @@ function cmpEvent(e) {
     if (e.runs && cmp.unapplied?.name === e.name) { cmp.unapplied = null; if (cmp.file) cmp.file.restore = false; }
     cmp.plan = e; cmp.planWait = 0; clearTimeout(cmp.planWaitT); if (cmp.tab === "file") return cmpDraw();
   }
-  else if (e.type === "composelogs" && e.name === cmp.open) cmp.logs = e;
+  else if (e.type === "composelogs" && e.name === cmp.open) {
+    cmp.logs = e;
+    // Keep logCleared watermark — Follow must not undo Clear. Refresh clears it.
+    if (cmp.tab === "logs" && $("cmp-tab")?.querySelector(".cmp-logpane")) {
+      for (const b of document.querySelectorAll("[data-cmplogsvc]")) {
+        const n = (e.lines || []).filter((l) => l.svc === b.dataset.cmplogsvc).length;
+        const span = b.querySelector(".n");
+        if (span) span.textContent = n || "";
+      }
+      cmpRefreshLogBody({ snap: cmp.logFollow !== false });
+      return;
+    }
+  }
   else if (e.type === "composeapply" && cmp.applying?.name === e.name) {
     // Already being applied (the window reloaded while it ran): show that Apply, with Cancel, till it ends.
     // The person's own edit (Apply pressed on it) stays theirs once that Apply ends.
@@ -8437,7 +8798,12 @@ function composeClick(t) {
   else if ((el = t("[data-cmpsf]"))) { cmp.sfilter = el.dataset.cmpsf; render(); }
   // A service with no container: its project's Services tab (its buttons and Share's cell are their own).
   else if ((el = t("tr[data-cmpsvc]")) && !t(".acts-row, .col-share")) { cmpOpen(el.dataset.cmpsvc); cmp.tab = "services"; render(); }
-  else if ((el = t("[data-cmptab]"))) { cmp.tab = el.dataset.cmptab; if (cmp.tab === "logs") cmp.logs = null; render(); }
+  else if ((el = t("[data-cmptab]"))) {
+    cmp.tab = el.dataset.cmptab;
+    if (cmp.tab === "logs") cmp.logs = null;
+    else { clearInterval(cmp._logFollowT); cmp._logFollowT = 0; }
+    render();
+  }
   else if ((el = t("[data-cmpcard]"))) { const n = el.dataset.cmpcard; cmp.map.focus = cmp.map.focus === n ? null : n; render(); }
   else if (t("[data-cmpclear]")) { cmp.map.focus = null; render(); }
   else if ((el = t("[data-cmpjump]"))) { const n = el.dataset.cmpjump; cmp.tab = "file"; render(); const l = cmpLines(cmp.draft ?? cmp.file?.text ?? "").get(n); if (l) setTimeout(() => cmpGoto(l), 0); }
@@ -8474,15 +8840,62 @@ function composeClick(t) {
       cmp.file = { ...cmp.file, hash: theirs }; cmp.conflict = null; cmp.kept = null; cmpApply();
     });
   }
-  else if (t("[data-cmplogs]")) { cmp.logs = null; render(); }
-  else if (t("[data-cmplogsort]")) { cmp.logNewest = !cmp.logNewest; cmp._logSortFlip = true; render(); }
-
+  else if (t("[data-cmplogs]")) { cmp.logs = null; cmp.logCleared = null; const tab = $("cmp-tab"); if (tab) tab._cmpLogChrome = ""; render(); }
+  else if (t("[data-cmplogsort]")) {
+    cmp.logNewest = !cmp.logNewest;
+    const b = document.querySelector("[data-cmplogsort]");
+    if (b) { b.setAttribute("aria-pressed", String(Boolean(cmp.logNewest))); setHTML(b, logSortInner(cmp.logNewest)); }
+    cmpRefreshLogBody({ resetScroll: true });
+  }
+  else if ((el = t("[data-cmplogsvc]"))) {
+    cmp.logSvc = el.dataset.cmplogsvc; cmp.logHit = 0; cmp.logCleared = null;
+    // Pills change which is pressed — rebuild chrome; body refresh alone isn't enough.
+    const tab = $("cmp-tab"); if (tab) tab._cmpLogChrome = "";
+    render();
+  }
+  else if ((el = t("[data-cmplognav]"))) jumpCmpLogHit(+el.dataset.cmplognav || 1);
+  else if ((el = t("[data-cmplogcopy]"))) copyCmpLogs(el);
+  else if (t("[data-cmplogclear]")) {
+    let afterT = "";
+    for (const l of (cmp.logs?.lines || []).filter((x) => x.svc === cmp.logSvc)) {
+      if ((l.t || "") > afterT) afterT = l.t || "";
+    }
+    cmp.logCleared = { name: cmp.open, svc: cmp.logSvc, afterT };
+    cmpRefreshLogBody({ resetScroll: true });
+  }
   else if ((el = t("[data-cmplogof]"))) openDetailLogs(el.dataset.cmplogof);
   else return false;
   return true;
 }
 // Find a service: lights the hits without drawing the map again. Drag the empty map to pan.
-$("content").addEventListener("input", (ev) => { if (ev.target.id === "cmp-find") { cmp.map.q = ev.target.value; cmp.map.focus = null; cmp.map.on = null; $("cmp-focus").textContent = ""; cmpFit(); } });
+// Compose log toolbar: delegated so morph/rebuild never drops the handlers.
+$("content").addEventListener("input", (ev) => {
+  if (ev.target.id === "cmp-find") { cmp.map.q = ev.target.value; cmp.map.focus = null; cmp.map.on = null; $("cmp-focus").textContent = ""; cmpFit(); return; }
+  if (ev.target.id === "cmplog-filter") { cmp.logFilter = ev.target.value; cmp.logHit = 0; cmpRefreshLogBody(); }
+});
+$("content").addEventListener("change", (ev) => {
+  if (ev.target.id === "cmplog-level") { cmp.logLevel = ev.target.value; cmp.logHit = 0; cmpRefreshLogBody(); }
+  else if (ev.target.id === "cmplog-wrap") {
+    cmp.logWrap = ev.target.checked;
+    $("cmplog")?.classList.toggle("nowrap", !cmp.logWrap);
+  } else if (ev.target.id === "cmplog-follow") {
+    cmp.logFollow = ev.target.checked;
+    cmpFollowArm();
+    if (cmp.logFollow) {
+      const box = $("cmplog");
+      if (box) box.scrollTop = cmp.logNewest ? 0 : box.scrollHeight;
+      if (cmp.open) send("composelogs", { name: cmp.open });
+    }
+  }
+});
+$("content").addEventListener("keydown", (ev) => {
+  if (ev.target.id !== "cmplog-filter") return;
+  if (ev.key === "Enter") { ev.preventDefault(); jumpCmpLogHit(ev.shiftKey ? -1 : 1); }
+  else if (ev.key === "F3") { ev.preventDefault(); jumpCmpLogHit(ev.shiftKey ? -1 : 1); }
+  else if (ev.key === "Escape") {
+    ev.target.value = ""; cmp.logFilter = ""; cmp.logHit = 0; cmpRefreshLogBody();
+  }
+});
 {
   let drag = null;
   $("content").addEventListener("mousedown", (ev) => { const vp = ev.target.closest("#cmp-vp"); if (!vp || ev.target.closest(".card")) return; drag = { vp, x: ev.clientX, y: ev.clientY, l: vp.scrollLeft, t: vp.scrollTop }; vp.classList.add("grab"); });
@@ -15768,6 +16181,7 @@ window.kiri = {
             const savedNow = saving === k && e.saved === true;
             if (clean || savedNow) ui.regDraft[k] = [...fresh];
             if (savedNow) ui.regAdd[k] = "";
+            regSelPrune(k);
           }
           ui.regBase = e;
         }
@@ -15947,8 +16361,17 @@ $("content").addEventListener("click", (ev) => {
   else if (composeClick(t)) {}
   else if (projClick(t)) {}
   else if ((el = t("[data-group]"))) toggleGroup(el);
-  else if ((el = t("[data-stab]"))) { prefs.tab = el.dataset.stab; if (prefs.tab === "about") { send("about"); send("nativebuild"); } if (prefs.tab === "storage") { send("storage"); send("diskusage"); } if (prefs.tab === "network") { send("proxy"); send("dockersock"); send("vmnet"); } if (prefs.tab === "builds") { send("buildwith"); send("buildersettings"); send("nativebuild"); send("diskusage"); } if (prefs.tab === "appearance") send("shellpath"); if (prefs.tab === "registries") { send("logins"); send("registryconfig"); } if (prefs.tab === "diagnostics") diagOpen(); render(); }
+  else if ((el = t("[data-stab]"))) { prefs.tab = el.dataset.stab; if (prefs.tab === "about") { send("about"); send("nativebuild"); } if (prefs.tab === "storage") { send("storage"); send("diskusage"); if (WIN) send("resources"); } if (prefs.tab === "network") { send("proxy"); send("dockersock"); send("vmnet"); } if (prefs.tab === "builds") { send("buildwith"); send("buildersettings"); send("nativebuild"); send("diskusage"); } if (prefs.tab === "appearance") send("shellpath"); if (prefs.tab === "registries") { send("logins"); send("registryconfig"); } if (prefs.tab === "diagnostics") diagOpen(); render(); }
   else if (t("[data-stpick]")) { ui.stErr = ""; send("storagepick"); }
+  else if ((el = t("[data-movedisk]"))) {
+    confirmRemove(
+      tr("Move the Linux disk?"),
+      tr("WSL will shut down (every distro, not only Kiri's). Pick a folder; the virtual disk moves there, then Kiri starts again."),
+      tr("Move…"),
+      () => { el.disabled = true; el.textContent = tr("Moving…"); send("movedisk"); },
+      "primary"
+    );
+  }
   else if (t("[data-streclaimdismiss]")) { setStReclaimDismissed(ui.storage?.reclaimable || 0); render(); }
   else if (t("[data-streclaim]")) {
     if (WIN) {
@@ -16032,7 +16455,15 @@ $("content").addEventListener("click", (ev) => {
   else if (t("[data-takesock]")) { ui.sockTaking = true; send("takesocket"); render(); }
   else if (t("[data-usekiri]")) { ui.ctxSwitching = true; send("usecontext", { name: ui.status.ours }); render(); }
   else if ((el = t("[data-regadd]"))) regListAdd(el.dataset.regadd);
-  else if ((el = t("[data-regdel]"))) { const [k, i] = el.dataset.regdel.split(":"); ui.regDraft[k].splice(+i, 1); render(); }
+  else if ((el = t("[data-regbulkdel]"))) regListBulkDel(el.dataset.regbulkdel);
+  else if ((el = t("[data-regall]"))) regListToggleAll(el.dataset.regall);
+  else if ((el = t("[data-regpick]"))) regListToggle(el.dataset.regpick, el.dataset.regval);
+  else if ((el = t("[data-regdel]"))) {
+    const [k, i] = el.dataset.regdel.split(":");
+    const [gone] = ui.regDraft[k].splice(+i, 1);
+    if (gone != null) ui.regSel[k].delete(gone);
+    render();
+  }
   else if ((el = t("[data-regsave]"))) { ui.regSaving = el.dataset.regsave; send("setregistryconfig", { value: { [REG_KEY[el.dataset.regsave]]: ui.regDraft[el.dataset.regsave] } }); }
   else if ((el = t("[data-saverp]")) && ui.rports && !ui.rports.error) send("setrouterports", { value: { http: +(ui.rpDraft.http ?? ui.rports.http.port), https: +(ui.rpDraft.https ?? ui.rports.https.port) } });
   else if ((el = t("[data-saveres]"))) { if (engineShown().on) ui.resSaved = true; send("setresources", { value: ui.resDraft }); render(); }
@@ -16103,7 +16534,9 @@ $("content").addEventListener("click", (ev) => {
   else if ((el = t("[data-reveal]"))) send("reveal", { name: ui.detail.name, path: el.dataset.reveal });
   else if ((el = t("[data-terminal]"))) send("terminal", { name: el.dataset.terminal || ui.detail.name });
   else if ((el = t("[data-logsort]"))) toggleLogSort(logEl, ui.detail, el);
+  else if ((el = t("[data-logcopy]"))) copyLogs(el);
   else if ((el = t("[data-logclear]"))) clearLogConsole(logEl, "log-count", ui.detail, ui.partial, () => { ui.logN = 0; });
+  else if (t("[data-logopen]")) openContainerLog();
 
   else if ((el = t("[data-save]"))) send("download", { name: ui.detail.name, path: el.dataset.save });
 });
@@ -17055,6 +17488,7 @@ function setRail(on) {
 
   document.querySelectorAll("nav button[data-view]").forEach((x) => (on ? (x.title = x.querySelector(".lbl")?.textContent || "") : x.removeAttribute("title")));
   document.querySelector(".vm").title = on ? `${VM}: ${$("vm-state").textContent}` : "";
+  syncSideNavScroll();
 }
 $("rail-toggle").addEventListener("click", () => setRail(!document.body.classList.contains("rail")));
 document.querySelector(".vm").addEventListener("click", () => { if (document.body.classList.contains("rail")) setRail(false); });
@@ -17128,18 +17562,73 @@ function fitForgeOut() {
   if (!el || el.hidden) return;
   const side = el.parentElement, over = () => side.scrollHeight > side.clientHeight + 1;
   el.classList.remove("slim", "out");
-  if (!over()) return;
+  if (!over()) { syncSideNavScroll(); return; }
   el.classList.add("slim");
   if (over()) el.classList.replace("slim", "out");
+  syncSideNavScroll();
 }
 $("forgeout").addEventListener("click", (ev) => {
   const el = ev.currentTarget, a = ev.target.closest("[data-forgeout]")?.dataset.forgeout;
   if (a === "close") { setPref("forgeOutClosed", true); toast("ok", tr("Closed. Forge stays in Settings → Builds.")); }
   else if (a === "more" || (el.classList.contains("slim") && ev.target.closest(".tx"))) send("updatenotes", { name: FORGE_URL });
 });
+/* Custom 6px sidebar thumb — native overlay bars fatten on hover past the pills. */
+function syncSideNavScroll() {
+  const body = document.querySelector(".side-nav-body");
+  const bar = document.querySelector(".side-nav-bar");
+  const thumb = bar?.querySelector(".side-nav-thumb");
+  if (!body || !bar || !thumb) return;
+  const sh = body.scrollHeight, ch = body.clientHeight;
+  if (sh <= ch + 1) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const track = bar.clientHeight;
+  const th = Math.max(20, Math.round(track * ch / sh));
+  const maxTop = Math.max(0, track - th);
+  const top = maxTop <= 0 || sh <= ch ? 0 : Math.round(body.scrollTop / (sh - ch) * maxTop);
+  thumb.style.height = th + "px";
+  thumb.style.transform = "translateY(" + top + "px)";
+}
+(function bindSideNavScroll() {
+  const body = document.querySelector(".side-nav-body");
+  const bar = document.querySelector(".side-nav-bar");
+  const thumb = bar?.querySelector(".side-nav-thumb");
+  if (!body || !bar || !thumb) return;
+  body.addEventListener("scroll", syncSideNavScroll, { passive: true });
+  let drag = null;
+  thumb.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    thumb.setPointerCapture(ev.pointerId);
+    thumb.classList.add("drag");
+    const sh = body.scrollHeight, ch = body.clientHeight, track = bar.clientHeight, th = thumb.offsetHeight;
+    drag = { y: ev.clientY, scroll: body.scrollTop, maxTop: Math.max(0, track - th), range: Math.max(0, sh - ch) };
+  });
+  thumb.addEventListener("pointermove", (ev) => {
+    if (!drag) return;
+    const dy = ev.clientY - drag.y;
+    body.scrollTop = drag.scroll + (drag.maxTop <= 0 ? 0 : dy / drag.maxTop * drag.range);
+  });
+  const endDrag = (ev) => {
+    if (!drag) return;
+    drag = null;
+    thumb.classList.remove("drag");
+    try { thumb.releasePointerCapture(ev.pointerId); } catch (_) {}
+  };
+  thumb.addEventListener("pointerup", endDrag);
+  thumb.addEventListener("pointercancel", endDrag);
+  bar.addEventListener("pointerdown", (ev) => {
+    if (ev.target === thumb || thumb.contains(ev.target)) return;
+    const rect = bar.getBoundingClientRect(), th = thumb.offsetHeight;
+    const y = ev.clientY - rect.top - th / 2;
+    const maxTop = Math.max(0, bar.clientHeight - th);
+    const ratio = maxTop <= 0 ? 0 : Math.min(1, Math.max(0, y / maxTop));
+    body.scrollTop = ratio * Math.max(0, body.scrollHeight - body.clientHeight);
+  });
+  syncSideNavScroll();
+})();
 /* The sidebar grows and shrinks with the window, its lists and the VM card: fit the card again each time. */
 if (window.ResizeObserver) {
-  const ro = new ResizeObserver(() => fitForgeOut());
+  const ro = new ResizeObserver(() => { fitForgeOut(); syncSideNavScroll(); });
   for (const n of [$("forgeout").parentElement, $("k8s-nav"), document.querySelector("aside .vm"), ...document.querySelectorAll("aside nav")].filter((n, i, all) => n && all.indexOf(n) === i)) ro.observe(n);
 }
 function navNote() {
@@ -20644,6 +21133,19 @@ function htStart(p) {
   send("term", { name: "open", id: p.id, value: { shell: p.shell, cols: term.cols, rows: term.rows } });
   p.opened = true;
 }
+/** Keep drawer chrome the same colour as the xterm canvas (avoids black strips). */
+function htSyncBg(p) {
+  const { background: bg, foreground: fg } = htTheme();
+  document.documentElement.style.setProperty("--term-bg", bg);
+  document.documentElement.style.setProperty("--term-fg", fg);
+  const paint = (el) => { if (el) { el.style.background = bg; el.style.backgroundColor = bg; } };
+  paint(p?.el);
+  paint(p?.el?.querySelector?.(".htx"));
+  paint(p?.el?.querySelector?.(".xterm"));
+  paint(p?.el?.querySelector?.(".xterm-viewport"));
+  paint(p?.el?.querySelector?.(".xterm-screen"));
+  paint(p?.el?.querySelector?.(".xterm-scrollable-element"));
+}
 function htFitOne(p) {
   if (!p.term || !p.el.isConnected || !p.el.offsetWidth) return;
   try {
@@ -20656,6 +21158,7 @@ function htFitOne(p) {
     } else {
       p.fit.fit();
     }
+    htSyncBg(p);
   } catch { /* not laid out yet */ }
 }
 function htFitAll() { for (const id of htTab() ? htLeaves(htTab().tree) : []) htFitOne(htPane(id)); }

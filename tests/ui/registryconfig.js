@@ -15,7 +15,8 @@ const put = (id, v) => { const el = document.getElementById(id); el.value = v; e
 const save = (k) => document.querySelector(`#content [data-regsave="${k}"]`);
 const sentSave = () => sent.filter((x) => x.type === "setregistryconfig").map((x) => x.value);
 // Each row's text whole, so a check cannot match a host inside another one.
-const rows = (k) => [...document.querySelectorAll(`#content [data-regdel^="${k}:"]`)].map((b) => b.previousElementSibling?.textContent ?? "");
+const rows = (k) => [...document.querySelectorAll(`#content [data-regdel^="${k}:"]`)].map((b) =>
+  b.closest("tr")?.querySelector(".mono")?.textContent ?? b.previousElementSibling?.textContent ?? "");
 const items = [];
 
 kiri.on(cfg([], []));
@@ -150,6 +151,26 @@ t("removing one takes it out of the list Save sends", () => {
   sent.length = 0;
   save("insecure").click();
   if (JSON.stringify(sentSave()) !== JSON.stringify([{ "insecure-registries": ["10.0.0.0/8"] }])) throw new Error("sent " + JSON.stringify(sent));
+});
+t("checkboxes and Delete remove several mirrors at once", () => {
+  kiri.on(cfg(["registry.lan:5000"], ["https://a.example", "https://b.example", "https://c.example"]));
+  open();
+  const bulk = () => document.querySelector('#content [data-regbulkdel="mirrors"]');
+  if (!bulk().disabled) throw new Error("Delete enabled with nothing picked");
+  document.querySelector('#content [data-regpick][data-regval="https://a.example"]').click();
+  document.querySelector('#content [data-regpick][data-regval="https://c.example"]').click();
+  if (bulk().disabled || !bulk().textContent.includes("2")) throw new Error("Delete " + bulk().textContent);
+  bulk().click();
+  if (JSON.stringify(rows("mirrors")) !== JSON.stringify(["https://b.example"])) throw new Error("rows " + rows("mirrors"));
+  if (!bulk().disabled) throw new Error("Delete still enabled");
+  document.querySelector('#content [data-regall="mirrors"]').click();
+  if (bulk().disabled) throw new Error("select-all did not pick");
+  bulk().click();
+  if (rows("mirrors").length) throw new Error("select-all delete left " + rows("mirrors"));
+  sent.length = 0;
+  save("mirrors").click();
+  if (JSON.stringify(sentSave()) !== JSON.stringify([{ "registry-mirrors": [] }])) throw new Error("sent " + JSON.stringify(sent));
+  kiri.on(saved(true, ["registry.lan:5000"], []));
 });
 t("what daemon.json had wrong is shown", () => {
   kiri.on(cfg(["registry.lan:5000"], [], ["insecure-registries: 0.0.0.0/0 is every address"]));
