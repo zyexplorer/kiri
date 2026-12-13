@@ -6,12 +6,12 @@
 "use strict";
 
 const TONE = { good: "good", warning: "warning", bad: "bad", plain: "plain", info: "info" };
-const PLACE_NAMES = {
-  A: "Status bar note", B: "Menu items", C: "Tab or line on a page",
-  D: "A page in the sidebar", E: "Its own section",
-  F: "A choice in Share, Deploy or Scan", G: "Settings pane",
-  H: "Column in a list", K: "Checks before pull, build or run", N: "Notices",
-};
+const PLACE_NAMES = () => ({
+  A: tr("Status bar note"), B: tr("Menu items"), C: tr("Tab or line on a page"),
+  D: tr("A page in the sidebar"), E: tr("Its own section"),
+  F: tr("A choice in Share, Deploy or Scan"), G: tr("Settings pane"),
+  H: tr("Column in a list"), K: tr("Checks before pull, build or run"), N: tr("Notices"),
+});
 
 const P = {
   list: [],
@@ -739,12 +739,12 @@ function drawPluginPage() {
 
 function pluginKindLabel(p) {
   const pl = p.places || {};
-  if (pl.share?.length) return "Share provider";
-  if (pl.deploy?.length) return "Deploy provider";
-  if (pl.scan?.length) return "Security scanner";
-  if (pl.checks?.length) return "Policy & checks";
-  if (pl.status && !pl.page && !pl.section) return "Status monitor";
-  return p.runs === "container" ? "Container plugin" : "WebAssembly plugin";
+  if (pl.share?.length) return tr("Share provider");
+  if (pl.deploy?.length) return tr("Deploy provider");
+  if (pl.scan?.length) return tr("Security scanner");
+  if (pl.checks?.length) return tr("Policy & checks");
+  if (pl.status && !pl.page && !pl.section) return tr("Status monitor");
+  return p.runs === "container" ? tr("Container plugin") : tr("WebAssembly plugin");
 }
 
 function matchesFilter(p, filter, q) {
@@ -766,54 +766,55 @@ function managerHTML(tab) {
 
   const q = (P.search || "").trim().toLowerCase();
   const f = P.filter || "all";
-  const filters = [["all", "All"], ["providers", "Providers"], ["tools", "Tools"], ["activity", "Activity"]];
+  const filters = [["all", tr("All")], ["providers", tr("Providers")], ["tools", tr("Tools")], ["activity", tr("Activity")]];
 
   const top = `<div class="pltop">
-    <div class="plsearch">${ic("search")}<input type="search" data-plsearch value="${plEsc(P.search || "")}" placeholder="Search plugins"></div>
-    <div class="ltabs" role="group" aria-label="Filter plugins">${filters.map(([k, l]) => `<button class="ltab ${f === k ? "on" : ""}" aria-pressed="${f === k}" data-plfilter="${k}">${l}</button>`).join("")}</div>
-    <button class="btn sm primary" data-pladdmenu>Add ▾</button>
+    <div class="plsearch">${ic("search")}<input type="search" data-plsearch value="${plEsc(P.search || "")}" placeholder="${tr("Search plugins")}"></div>
+    <div class="ltabs" role="group" aria-label="${tr("Filter plugins")}">${filters.map(([k, l]) => `<button class="ltab ${f === k ? "on" : ""}" aria-pressed="${f === k}" data-plfilter="${k}">${l}</button>`).join("")}</div>
+    <button class="btn sm primary" data-pladdmenu>${tr("Add")} ▾</button>
   </div>`;
 
   if (f === "activity") {
     const lines = P.activity.length
       ? P.activity.map((l) => `${new Date(l.at).toTimeString().slice(0, 8)}  ${l.ok ? "OK " : "ERR"}  ${l.id}  ${l.kind} (${l.ms}ms)  ${l.text}`)
-      : ["No plugin activity yet."];
-    return `<div class="pane plbody plmgr"><h3>Plugins</h3>${top}${renderBlocks([{ log: lines }, { text: "Every job and host call a plugin makes is recorded here: what it asked for, what Kiri allowed, and what it refused." }], null)}</div>`;
+      : [tr("No plugin activity yet.")];
+    return `<div class="pane plbody plmgr"><h3>${tr("Plugins")}</h3>${top}${renderBlocks([{ log: lines }, { text: tr("Every job and host call a plugin makes is recorded here: what it asked for, what Kiri allowed, and what it refused.") }], null)}</div>`;
   }
 
   const yours = P.list.filter((p) => matchesFilter(p, f, q));
   const discover = P.catalog.filter((p) => !P.byId[p.id] && matchesFilter(p, f, q));
+  const byLocal = (who) => tr("By {name}", { name: plEsc(who || tr("local")) });
 
   const yoursHtml = yours.length
-    ? `<div class="plsechd"><h4>Your plugins</h4><span>${yours.length} installed</span></div>
+    ? `<div class="plsechd"><h4>${tr("Your plugins")}</h4><span>${trn(yours.length, "{n} installed", "{n} installed")}</span></div>
        <div class="plyours">${yours.map((p) => `
          <div class="plcard" data-plopen="${plEsc(p.id)}" role="button" tabindex="0">
            ${plMark(p, 34)}
            <div class="meta">
              <div class="name">${plEsc(p.name)}</div>
-             <div class="sub">${plEsc(pluginKindLabel(p))} · By ${plEsc(p.publisher || "local")} · v${plEsc(p.version || "")}</div>
+             <div class="sub">${plEsc(pluginKindLabel(p))} · ${byLocal(p.publisher)} · v${plEsc(p.version || "")}</div>
            </div>
            <div class="acts">
-             <button type="button" class="plswitch" role="switch" aria-checked="${p.on ? "true" : "false"}" data-pltoggle="${plEsc(p.id)}" title="${p.on ? "Switch off" : "Switch on"}"></button>
-             <button type="button" class="btn sm more" data-plmgrmenu="${plEsc(p.id)}" aria-label="More">⋯</button>
+             <button type="button" class="plswitch" role="switch" aria-checked="${p.on ? "true" : "false"}" data-pltoggle="${plEsc(p.id)}" title="${p.on ? tr("Switch off") : tr("Switch on")}"></button>
+             <button type="button" class="btn sm more" data-plmgrmenu="${plEsc(p.id)}" aria-label="${tr("More")}">⋯</button>
            </div>
          </div>`).join("")}</div>`
-    : (!discover.length ? renderBlocks([{ empty: { title: q ? "No matching plugins" : "No plugins installed", text: q ? "Try a different search term." : "Install a plugin from the marketplace below or add one from a local folder." } }], { name: "Plugins", mark: { icon: "plug", colour: "#2563EB" } }) : "");
+    : (!discover.length ? renderBlocks([{ empty: { title: q ? tr("No matching plugins") : tr("No plugins installed"), text: q ? tr("Try a different search term.") : tr("Install a plugin from the marketplace below or add one from a local folder.") } }], { name: tr("Plugins"), mark: { icon: "plug", colour: "#2563EB" } }) : "");
 
   const discoverHtml = discover.length
-    ? `<div class="plsechd"><h4>Marketplace</h4><span>${discover.length} available</span></div>
+    ? `<div class="plsechd"><h4>${tr("Marketplace")}</h4><span>${trn(discover.length, "{n} available", "{n} available")}</span></div>
        <div class="plgrid">${discover.map((p) => `
          <div class="plcard" data-plopen="${plEsc(p.id)}" role="button" tabindex="0">
            ${plMark(p, 34)}
            <div class="meta">
              <div class="name">${plEsc(p.name)}</div>
              ${p.description ? `<div class="desc">${plEsc(p.description)}</div>` : ""}
-             <div class="sub">${plEsc(pluginKindLabel(p))} · By ${plEsc(p.publisher || "local")}</div>
+             <div class="sub">${plEsc(pluginKindLabel(p))} · ${byLocal(p.publisher)}</div>
            </div>
          </div>`).join("")}</div>`
     : "";
 
-  return `<div class="pane plbody plmgr"><h3>Plugins</h3>${top}${yoursHtml}${discoverHtml}</div>`;
+  return `<div class="pane plbody plmgr"><h3>${tr("Plugins")}</h3>${top}${yoursHtml}${discoverHtml}</div>`;
 }
 
 /* ---------- B / F: Context menus ---------- */
@@ -1401,7 +1402,7 @@ function decorateSettings() {
   tabs.querySelectorAll(".plside, .plset-sub, [data-plset]").forEach((e) => e.remove());
 
   const pluginsActive = !!P.set;
-  const mgrHtml = `<button data-plset="__manager__" ${pluginsActive ? 'aria-current="true"' : ""} style="display:flex;align-items:center;gap:9px">${ic("plug")}<span>Plugins</span>${enabled().length ? `<span class="count" style="margin-inline-start:auto;color:var(--faint);font-size:var(--fs-small)">${enabled().length}</span>` : ""}</button>`;
+  const mgrHtml = `<button data-plset="__manager__" ${pluginsActive ? 'aria-current="true"' : ""} style="display:flex;align-items:center;gap:9px">${ic("plug")}<span>${tr("Plugins")}</span>${enabled().length ? `<span class="count" style="margin-inline-start:auto;color:var(--faint);font-size:var(--fs-small)">${enabled().length}</span>` : ""}</button>`;
 
   const aboutBtn = tabs.querySelector('[data-stab="about"]');
   if (aboutBtn) aboutBtn.insertAdjacentHTML("beforebegin", mgrHtml);
@@ -1419,37 +1420,38 @@ function decorateSettings() {
   const p = installed || P.catalog.find((x) => x.id === P.set);
   if (!p) { P.set = null; return; }
   const errs = P.setErrors[p.id] || {};
-  const runs = p.runs === "container" ? "Container sandbox" : p.runs === "wasm" ? "WebAssembly sandbox" : "Static plugin";
   const moreUrl = p.homepage || `https://runkiri.com/plugins/${encodeURIComponent(p.id)}`;
-  const placeNames = lettersOf(p).map((l) => PLACE_NAMES[l]).filter(Boolean);
+  const placeNames = lettersOf(p).map((l) => PLACE_NAMES()[l]).filter(Boolean);
   const shots = Array.isArray(p.screenshots) ? p.screenshots.filter((s) => typeof s === "string" && s.startsWith("data:image/")) : [];
   const hasPage = !!(p.places?.page || p.places?.section);
   const hasShare = !!(p.places?.share?.length);
   const openTarget = hasPage ? (p.places.section?.pages?.[0]?.id ? `${p.id}:${p.places.section.pages[0].id}` : p.id) : "";
   const isPinned = P.pinned.has(p.id);
-  const sitesText = p.sites?.length ? `Can reach ${p.sites.join(", ")}` : "No internet access";
+  const sitesText = p.sites?.length ? tr("Can reach {hosts}", { hosts: plEsc(p.sites.join(", ")) }) : tr("No internet access");
   const ctrs = (Array.isArray(p.containers) ? p.containers : []).map((n) => {
     const c = (ui.pluginContainers || []).find((x) => (x.Names?.[0] || "").replace(/^\//, "") === n);
     return `<br><span class="muted mono" data-plctr="${plEsc(n)}">${plEsc(n)}${c?.Status ? ` · ${plEsc(c.Status)}` : ""}</span>`;
   }).join("");
   const related = P.catalog.filter((x) => x.id !== p.id).slice(0, 4);
+  const byLocal = (who) => tr("By {name}", { name: plEsc(who || tr("local")) });
+  const runsLabel = p.runs === "container" ? tr("Container sandbox") : p.runs === "wasm" ? tr("WebAssembly sandbox") : tr("Static plugin");
 
   body.innerHTML = `<form class="pane plbody" data-plsettings="${plEsc(p.id)}">
     <div>
-      <button type="button" class="plback" data-plset="__manager__">← Plugins</button>
+      <button type="button" class="plback" data-plset="__manager__">← ${tr("Plugins")}</button>
       <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
         ${plMark(p, 40)}
         <div style="min-width:0;flex:1">
           <h3 style="margin:0;font-size:18px">${plEsc(p.name)}</h3>
-          <div class="muted" style="font-size:var(--fs-small);margin-top:3px">By ${plEsc(p.publisher || "local")}${p.description ? ` · ${plEsc(p.description)}` : ""}</div>
+          <div class="muted" style="font-size:var(--fs-small);margin-top:3px">${byLocal(p.publisher)}${p.description ? ` · ${plEsc(p.description)}` : ""}</div>
         </div>
         ${installed
           ? `<span style="display:inline-flex;align-items:center;gap:8px">
-               ${hasPage && p.on ? `<button type="button" class="btn sm primary" data-plview="${plEsc(openTarget)}">Open</button>` : ""}
-               ${hasShare && p.on ? `<button type="button" class="btn sm primary" data-plgo="view:share:${plEsc(p.id)}">Open in Share</button>` : ""}
-               <button type="button" class="plswitch" role="switch" aria-checked="${p.on ? "true" : "false"}" data-pltoggle="${plEsc(p.id)}" title="${p.on ? "Switch off" : "Switch on"}"></button>
+               ${hasPage && p.on ? `<button type="button" class="btn sm primary" data-plview="${plEsc(openTarget)}">${tr("Open")}</button>` : ""}
+               ${hasShare && p.on ? `<button type="button" class="btn sm primary" data-plgo="view:share:${plEsc(p.id)}">${tr("Open in Share")}</button>` : ""}
+               <button type="button" class="plswitch" role="switch" aria-checked="${p.on ? "true" : "false"}" data-pltoggle="${plEsc(p.id)}" title="${p.on ? tr("Switch off") : tr("Switch on")}"></button>
              </span>`
-          : `<button type="button" class="btn sm primary" data-plcatprompt="${plEsc(p.id)}">Add</button>`
+          : `<button type="button" class="btn sm primary" data-plcatprompt="${plEsc(p.id)}">${tr("Add")}</button>`
         }
       </div>
     </div>
@@ -1457,42 +1459,42 @@ function decorateSettings() {
     <div class="pldgrid" style="border-top:1px solid var(--line);padding-top:16px">
       <div>
         ${p.description ? `<p class="pltext" style="margin:0 0 12px">${plEsc(p.description)}</p>` : ""}
-        ${shots.length ? `<div class="plshots">${shots.map((src, i) => `<button type="button" class="plshot" data-plzoom="${plEsc(src)}" title="Click to enlarge"><img src="${plEsc(src)}" alt="${plEsc(p.name)} preview ${i + 1}"></button>`).join("")}</div>` : ""}
+        ${shots.length ? `<div class="plshots">${shots.map((src, i) => `<button type="button" class="plshot" data-plzoom="${plEsc(src)}" title="${tr("Click to enlarge")}"><img src="${plEsc(src)}" alt="${plEsc(p.name)} preview ${i + 1}"></button>`).join("")}</div>` : ""}
         ${installed ? `<div class="pldetail-sec">
-          <h4>Settings</h4>
-          ${hasPage ? `<div class="pref"><span class="t">Show in sidebar</span><span class="d">Pin a shortcut to ${plEsc(p.name)} in Kiri's sidebar.</span><button type="button" class="plswitch" role="switch" aria-checked="${isPinned ? "true" : "false"}" data-plpin="${plEsc(p.id)}"></button></div>` : ""}
-          ${p.settings?.length ? renderGroupedSettings(p, errs) : (!hasPage ? `<div class="pref"><span class="t">No settings</span><span class="d">This plugin works out of the box with no configuration.</span></div>` : "")}
-          ${p.settings?.length ? `<div style="display:flex;justify-content:flex-end;margin-top:8px"><button type="submit" class="btn sm primary">Save settings</button></div>` : ""}
+          <h4>${tr("Settings")}</h4>
+          ${hasPage ? `<div class="pref"><span class="t">${tr("Show in sidebar")}</span><span class="d">${tr("Pin a shortcut to {name} in Kiri's sidebar.", { name: plEsc(p.name) })}</span><button type="button" class="plswitch" role="switch" aria-checked="${isPinned ? "true" : "false"}" data-plpin="${plEsc(p.id)}"></button></div>` : ""}
+          ${p.settings?.length ? renderGroupedSettings(p, errs) : (!hasPage ? `<div class="pref"><span class="t">${tr("No settings")}</span><span class="d">${tr("This plugin works out of the box with no configuration.")}</span></div>` : "")}
+          ${p.settings?.length ? `<div style="display:flex;justify-content:flex-end;margin-top:8px"><button type="submit" class="btn sm primary">${tr("Save settings")}</button></div>` : ""}
         </div>` : ""}
         <div class="pldetail-sec">
-          <h4>Permissions</h4>
+          <h4>${tr("Permissions")}</h4>
           <ul class="plperms-inline">${(p.perms || []).map((t) => `<li>${ic("plug")}<span>${plEsc(t)}</span></li>`).join("")}</ul>
-          ${installed ? `<div style="display:flex;justify-content:flex-end;margin-top:12px"><button type="button" class="btn sm danger" data-plrm="${plEsc(p.id)}">Remove plugin</button></div>` : ""}
+          ${installed ? `<div style="display:flex;justify-content:flex-end;margin-top:12px"><button type="button" class="btn sm danger" data-plrm="${plEsc(p.id)}">${tr("Remove plugin")}</button></div>` : ""}
         </div>
       </div>
 
       <aside class="pldside">
-        <div><div class="k">Developer</div><div class="v">${plEsc(p.publisher || "local")}</div></div>
-        <div><div class="k">Safety &amp; runtime</div><div class="v">${runs}<br><span class="muted">${plEsc(sitesText)}</span>${ctrs}</div></div>
-        ${placeNames.length ? `<div><div class="k">Capabilities</div><div class="plchips">${placeNames.map((n) => `<span>${plEsc(n)}</span>`).join("")}</div></div>` : ""}
-        <div><div class="k">Version</div><div class="v num">${plEsc(p.version || "0.1.0")}</div></div>
+        <div><div class="k">${tr("Developer")}</div><div class="v">${plEsc(p.publisher || tr("local"))}</div></div>
+        <div><div class="k">${tr("Safety and runtime")}</div><div class="v">${runsLabel}<br><span class="muted">${sitesText}</span>${ctrs}</div></div>
+        ${placeNames.length ? `<div><div class="k">${tr("Capabilities")}</div><div class="plchips">${placeNames.map((n) => `<span>${plEsc(n)}</span>`).join("")}</div></div>` : ""}
+        <div><div class="k">${tr("Version")}</div><div class="v num">${plEsc(p.version || "0.1.0")}</div></div>
         <div>
-          <div class="k">More info</div>
-          ${p.homepage ? `<button type="button" class="lnk" data-plgo="url:${plEsc(p.homepage)}" data-plowner="${plEsc(p.id)}">${plEsc((() => { try { return new URL(p.homepage).hostname; } catch { return "Homepage"; } })())} ↗</button>` : `<button type="button" class="lnk" data-plmore="${plEsc(moreUrl)}">Plugin page on runkiri.com ↗</button>`}
+          <div class="k">${tr("More info")}</div>
+          ${p.homepage ? `<button type="button" class="lnk" data-plgo="url:${plEsc(p.homepage)}" data-plowner="${plEsc(p.id)}">${plEsc((() => { try { return new URL(p.homepage).hostname; } catch { return tr("Homepage"); } })())} ↗</button>` : `<button type="button" class="lnk" data-plmore="${plEsc(moreUrl)}">${tr("Plugin page on runkiri.com")} ↗</button>`}
           <button type="button" class="lnk" data-plmore="https://runkiri.com">runkiri.com ↗</button>
         </div>
       </aside>
     </div>
 
     ${related.length ? `<div class="pldetail-sec">
-      <h4>Related plugins</h4>
+      <h4>${tr("Related plugins")}</h4>
       <div class="plgrid">${related.map((r) => `
         <div class="plcard" data-plopen="${plEsc(r.id)}" role="button" tabindex="0">
           ${plMark(r, 30)}
           <div class="meta">
             <div class="name">${plEsc(r.name)}</div>
             ${r.description ? `<div class="desc">${plEsc(r.description)}</div>` : ""}
-            <div class="sub">${plEsc(pluginKindLabel(r))} · By ${plEsc(r.publisher || "local")}</div>
+            <div class="sub">${plEsc(pluginKindLabel(r))} · ${byLocal(r.publisher)}</div>
           </div>
         </div>`).join("")}</div>
     </div>` : ""}
@@ -1981,9 +1983,9 @@ document.addEventListener("click", (ev) => {
     ev.stopPropagation();
     if (typeof closeMenu === "function") closeMenu();
     showMenu0?.(el, [
-      ["Install from folder…", "data-plpickdir"],
-      ["Create a plugin…", "data-plcreatehelp"],
-      ["Developer docs ↗", 'data-plmore="https://developer.runkiri.com/plugins/"'],
+      [tr("Install from folder…"), "data-plpickdir"],
+      [tr("Create a plugin…"), "data-plcreatehelp"],
+      [tr("Developer docs") + " ↗", 'data-plmore="https://developer.runkiri.com/plugins/"'],
     ]);
     return;
   }
@@ -1991,11 +1993,11 @@ document.addEventListener("click", (ev) => {
     ev.stopPropagation();
     if (typeof closeMenu === "function") closeMenu();
     openDialog(`<div class="plmodal" role="dialog" aria-modal="true">
-      <div class="mh">${plMark({ name: "Kiri", mark: { icon: "plug", colour: "#2563EB" } }, 24)}<div><h3>Create a Kiri plugin</h3><small>WebAssembly or container sandbox</small></div><button type="button" class="btn sm x" data-plclose aria-label="Close">✕</button></div>
+      <div class="mh">${plMark({ name: "Kiri", mark: { icon: "plug", colour: "#2563EB" } }, 24)}<div><h3>${tr("Create a Kiri plugin")}</h3><small>${tr("WebAssembly or container sandbox")}</small></div><button type="button" class="btn sm x" data-plclose aria-label="${tr("Close")}">✕</button></div>
       <div class="plbody" style="padding-bottom:0">
-        <p class="pltext" style="margin:0">Scaffold a ready-to-build Rust WebAssembly plugin with one command:</p>
+        <p class="pltext" style="margin:0">${tr("Scaffold a ready-to-build Rust WebAssembly plugin with one command:")}</p>
         <div class="pllog"><div>kiri plugin new my-plugin</div><div>cd my-plugin &amp;&amp; cargo build --target wasm32-unknown-unknown --release</div><div>cp target/wasm32-unknown-unknown/release/*.wasm plugin.wasm</div><div>kiri plugin install .</div></div>
-        <div class="plbtns"><button type="button" class="btn sm primary" data-plpickdir data-plclose>Install from folder…</button><button type="button" class="btn sm" data-plclose>Close</button></div>
+        <div class="plbtns"><button type="button" class="btn sm primary" data-plpickdir data-plclose>${tr("Install from folder…")}</button><button type="button" class="btn sm" data-plclose>${tr("Close")}</button></div>
       </div>
     </div>`);
     return;
