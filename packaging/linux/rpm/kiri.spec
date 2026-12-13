@@ -1,8 +1,8 @@
-# Kiri on a Linux host as an RPM: `kiri` (engine + docker CLI, Compose,
+# Kiri on a Linux host as an RPM: `kiri` (headless engine + docker CLI, Compose,
 # buildx) or `kiri-lite` (engine only), chosen by packaging/linux/build.sh
 # through kiri_name and with_cli. Static (musl) binaries: no runtime
-# dependencies, no debuginfo. With with_window, `kiri` also carries the
-# window (kiri built against GTK 3 and WebKitGTK 4.1), which needs those.
+# dependencies, no debuginfo. The optional desktop window ships separately in
+# `kiri-ui` (packaging/linux/rpm/kiri-ui.spec).
 %global debug_package %{nil}
 %global __strip /bin/true
 %global __brp_mangle_shebangs %{nil}
@@ -29,31 +29,19 @@ Source6:        docker-compose
 Source7:        docker-buildx
 Source8:        docker-wrapper
 Conflicts:      kiri-lite
-%if 0%{?with_window}
-Source9:        kiri-window
-Source10:       kiri.desktop
-Source11:       kiri-app-icon.svg
-Source12:       kiri-app-icon-16.png
-Source13:       kiri-app-icon-32.png
-Source14:       kiri-app-icon-64.png
-Source15:       kiri-app-icon-128.png
-Source16:       kiri-app-icon-256.png
-Source17:       kiri-app-icon-512.png
-Source19:       dev.kiri.Kiri.metainfo.xml
-Requires:       gtk3
-Requires:       webkit2gtk4.1
-# The window's setup checklist asks for the password through pkexec.
-Recommends:     polkit
-%endif
 %else
 Conflicts:      kiri
 %endif
+Provides:       kiri-engine = %{version}-%{release}
+Suggests:       kiri-ui
 BuildArch:      %{kiri_arch}
 # Static binaries: nothing to find by scanning them.
 AutoReq:        no
 # On a host with AppArmor enabled (openSUSE), the engine loads its container
-# profile with apparmor_parser; elsewhere (SELinux) it is not used.
+# profile with apparmor_parser; on SELinux hosts (Fedora, RHEL, Rocky, Alma),
+# container-selinux provides container_t and container_file_t.
 Suggests:       apparmor-parser
+Recommends:     container-selinux
 Requires(pre):  shadow-utils
 %if 0%{?with_cli}
 Requires(post): %{_sbindir}/update-alternatives
@@ -68,12 +56,10 @@ Kiri runs containers on this machine's kernel and speaks the Docker API on
 than kiri itself. Members of the kiri group can run containers as root on
 this machine; treat it like the docker group.
 %if 0%{?with_cli}
-This package brings the docker CLI, Compose and buildx with it, as Kiri.app
-does on the Mac: `docker run` works right after installing. A docker CLI from
-another package keeps precedence on PATH.
-%if 0%{?with_window}
-Kiri's window is in the app menu, or: kiri ui
-%endif
+This package is headless by default and brings the docker CLI, Compose and
+buildx with it, as Kiri.app does on the Mac: `docker run` works right after
+installing. A docker CLI from another package keeps precedence on PATH. For
+the optional desktop window (`kiri ui`), install `kiri-ui`.
 %else
 Engine only: point any docker CLI at it with
   docker context create kiri --docker host=unix:///run/kiri/docker.sock
@@ -103,21 +89,26 @@ install -D -m 755 %{SOURCE8} %{buildroot}/usr/libexec/kiri/docker
 install -D -m 755 %{SOURCE6} %{buildroot}/usr/libexec/kiri/cli-plugins/docker-compose
 install -D -m 755 %{SOURCE7} %{buildroot}/usr/libexec/kiri/cli-plugins/docker-buildx
 %endif
-%if 0%{?with_window}
-install -D -m 755 %{SOURCE9} %{buildroot}/usr/lib/kiri/kiri-window
-install -D -m 644 %{SOURCE10} %{buildroot}%{_datadir}/applications/kiri.desktop
-install -D -m 644 %{SOURCE19} %{buildroot}%{_datadir}/metainfo/dev.kiri.Kiri.metainfo.xml
-install -D -m 644 %{SOURCE11} %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/kiri.svg
-for s in 16 32 64 128 256 512; do
-  install -D -m 644 %{_sourcedir}/kiri-app-icon-$s.png %{buildroot}%{_datadir}/icons/hicolor/${s}x${s}/apps/kiri.png
-done
-%endif
 
 %pre
 getent group kiri >/dev/null || groupadd --system kiri
 exit 0
 
 %post
+# Label kiri and kiri-init as container_runtime_exec_t on SELinux hosts with
+# container-selinux so systemd launches kiri.service in container_runtime_t
+# (matching containerd, crio, runc, and podman and permitting spc_t transitions
+# for privileged pods). Guarded so installroots or hosts without container-selinux
+# never fail.
+if [ -e /sys/fs/selinux/enforce ]; then
+  if command -v semanage >/dev/null 2>&1; then
+    (semanage fcontext -a -t container_runtime_exec_t '/usr/bin/kiri(-init)?' 2>/dev/null \
+      || semanage fcontext -m -t container_runtime_exec_t '/usr/bin/kiri(-init)?' 2>/dev/null) || :
+    restorecon -F /usr/bin/kiri /usr/bin/kiri-init >/dev/null 2>&1 || :
+  elif command -v chcon >/dev/null 2>&1; then
+    chcon -t container_runtime_exec_t /usr/bin/kiri /usr/bin/kiri-init >/dev/null 2>&1 || :
+  fi
+fi
 # NetworkManager reads conf.d when it starts or is told to: without this,
 # kiri.conf there would wait for the next boot. Guarded so installroots and
 # containers without a live NetworkManager don't block on D-Bus.
@@ -127,12 +118,27 @@ fi
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || :
   # Not started or enabled: it starts when someone sets Kiri up (the window's
-  # Allow access, or `kiri host-access`). An upgrade ($1 >= 2) restarts a
-  # running engine on the new binary, as the Mac and Windows apps do after
-  # an update; its containers stop, and those with a restart policy start again.
+  # Allow access, or `kiri host-access`). In node mode, check keeper protocols
+  # first: same protocol restarts daemon (pods survive); protocol bump leaves
+  # the old Kiri running and prints drain steps (design.md K11 / Piece 3p).
   if [ "$1" -ge 2 ] && systemctl is-active -q kiri.service; then
-    echo "Kiri is upgraded: restarting the engine on the new version."
-    systemctl try-restart kiri.service || echo "  The engine didn't restart: sudo systemctl restart kiri"
+    if grep -Eq '^[[:space:]]*node[[:space:]]*=[[:space:]]*true([[:space:]]|#|$)' /etc/kiri/cri.toml 2>/dev/null; then
+      if /usr/bin/kiri keeper check >/dev/null 2>&1; then
+        echo "Kiri is upgraded (node mode, compatible keeper protocol): restarting daemon (pods stay running)."
+        rm -f /run/kiri-keeper/upgrade-pending 2>/dev/null || :
+        systemctl try-restart kiri.service || echo "  The engine didn't restart: sudo systemctl restart kiri"
+      else
+        echo "Kiri is upgraded, but running pod keepers use a different protocol."
+        echo "Leaving the existing Kiri running so pods stay up. Drain this node, then restart keepers:"
+        echo "  kubectl drain <node> --ignore-daemonsets"
+        echo "  sudo kiri keeper restart"
+        mkdir -p /run/kiri-keeper 2>/dev/null || :
+        printf 'upgrade_pending=1\n' > /run/kiri-keeper/upgrade-pending 2>/dev/null || :
+      fi
+    else
+      echo "Kiri is upgraded: restarting the engine on the new version."
+      systemctl try-restart kiri.service || echo "  The engine didn't restart: sudo systemctl restart kiri"
+    fi
   fi
 fi
 # A `kiri` before /usr/bin on PATH runs instead of this package's.
@@ -167,6 +173,11 @@ exit 0
 
 %preun
 if [ "$1" -eq 0 ]; then
+  # Full package removal only ($1 == 0): stop pod keepers cleanly (with CNI DEL)
+  # before stopping kiri.service. Upgrades ($1 >= 1) never stop keepers.
+  if [ -x /usr/bin/kiri ]; then
+    /usr/bin/kiri keeper stop >/dev/null 2>&1 || :
+  fi
   if [ -d /run/systemd/system ]; then
     systemctl disable --now kiri.service >/dev/null 2>&1 || :
   fi
@@ -251,6 +262,9 @@ if [ "$1" -eq 0 ]; then
   fi
 fi
 if [ "$1" -eq 0 ]; then
+  if [ -e /sys/fs/selinux/enforce ] && command -v semanage >/dev/null 2>&1; then
+    semanage fcontext -d '/usr/bin/kiri(-init)?' >/dev/null 2>&1 || :
+  fi
   echo "Kiri is removed; its images, containers and volumes stay in /var/lib/kiri"
 fi
 exit 0
@@ -273,13 +287,6 @@ exit 0
 %dir /usr/libexec/kiri/cli-plugins
 /usr/libexec/kiri/cli-plugins/docker-compose
 /usr/libexec/kiri/cli-plugins/docker-buildx
-%endif
-%if 0%{?with_window}
-%dir /usr/lib/kiri
-/usr/lib/kiri/kiri-window
-%{_datadir}/applications/kiri.desktop
-%{_datadir}/icons/hicolor/*/apps/kiri.*
-%{_datadir}/metainfo/dev.kiri.Kiri.metainfo.xml
 %endif
 
 %changelog

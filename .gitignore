@@ -1,4 +1,7 @@
 /target
+/plugins/examples/*/target/
+/sdk/rust/*/target/
+.DS_Store
 /packaging/arch/src/
 /packaging/arch/pkg/
 /packaging/arch/*.pkg.tar.zst
@@ -29,4 +32,10 @@ result-*
 CLAUDE.md
 CLAUDE.local.md
 .claude/
+
+# The proto generator (cargo xtask protos) is a workspace of its own.
+/crates/kiri-api-proto/codegen/target/
+__pycache__/
+
+/sdk/python/dist/
 __pycache__/

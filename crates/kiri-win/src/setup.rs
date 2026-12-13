@@ -136,6 +136,7 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 /// Engine alpine test: Skip for now (vs Cancel, which aborts the step).
 static SKIP_TEST: AtomicBool = AtomicBool::new(false);
+static SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn dir() -> PathBuf {
     crate::paths::kiri_dir()
@@ -150,13 +151,44 @@ pub(crate) fn clean_distro_name(raw: &str) -> Option<String> {
 }
 
 fn saved_from(path: &Path) -> Saved {
-    let mut s: Saved = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let Ok(bytes) = std::fs::read(path) else {
+        return Saved::default();
+    };
+    let json = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    let Ok(mut s) = serde_json::from_slice::<Saved>(json) else {
+        return Saved::default();
+    };
+    let raw_distro = s.distro.clone();
     s.distro = s.distro.as_deref().and_then(clean_distro_name);
+    if raw_distro != s.distro {
+        // Best-effort self-heal of legacy NUL-contaminated setup.json files;
+        // read-only or transient write errors are ignored so startup never fails.
+        save_to(path, &s);
+    }
     s
 }
 
 fn saved() -> Saved {
     saved_from(&dir().join("setup.json"))
+}
+
+/// Removes `%LOCALAPPDATA%\Kiri\downloads` once `setup.json` records `done = true`.
+/// Never deletes `downloads` while `done == false`, so a reboot or retry keeps
+/// downloaded WSL/Ubuntu installers intact.
+pub fn clean_stale_downloads() {
+    clean_stale_downloads_in(&dir());
+}
+
+fn clean_stale_downloads_in(root: &Path) {
+    let dl = root.join("downloads");
+    let Ok(meta) = std::fs::symlink_metadata(&dl) else { return };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
+    if !saved_from(&root.join("setup.json")).done {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(&dl);
 }
 
 /// The WSL distro setup put the engine in, if it has.
@@ -167,10 +199,29 @@ pub(crate) fn saved_distro() -> Option<String> {
 fn save_to(path: &Path, s: &Saved) {
     let mut cleaned = s.clone();
     cleaned.distro = cleaned.distro.as_deref().and_then(clean_distro_name);
-    if let Some(parent) = path.parent() {
+    let Ok(bytes) = serde_json::to_vec_pretty(&cleaned) else {
+        return;
+    };
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, serde_json::to_vec_pretty(&cleaned).unwrap_or_default());
+    let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp-{}-{seq}", std::process::id()));
+    let write_res = (|| -> io::Result<()> {
+        use std::io::Write as _;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 fn save(s: &Saved) {
@@ -292,23 +343,135 @@ pub(crate) fn distro_vhdx_bytes(name: &str) -> Option<u64> {
 /// `cargo xtask windows` (`name=hash;…`). A dev build has none.
 const BUNDLE_SHA256: Option<&str> = option_env!("KIRI_BUNDLE_SHA256");
 
+fn expected_sha256(rel: &str) -> io::Result<Option<&'static str>> {
+    match BUNDLE_SHA256.and_then(|m| m.split(';').find_map(|e| e.strip_prefix(rel).and_then(|r| r.strip_prefix('=')))) {
+        Some(want) => Ok(Some(want)),
+        // A debug build (plain `cargo build`) has no manifest and uses the
+        // file as is. A release must have one: otherwise building kiri-win on
+        // its own would quietly skip every bundle check.
+        None if cfg!(debug_assertions) => Ok(None),
+        None => Err(io::Error::other(format!("this build carries no checksum for {rel}; build the bundle with `cargo xtask windows`"))),
+    }
+}
+
+fn is_disk_file(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+    // SAFETY: `file` owns a valid open Windows handle.
+    unsafe { GetFileType(file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE) == FILE_TYPE_DISK }
+}
+
+fn normalize_final_path(raw: &str) -> PathBuf {
+    let normalized = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(drive) = raw.strip_prefix(r"\\?\")
+        && matches!(drive.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..])
+    {
+        drive.to_owned()
+    } else {
+        raw.to_owned()
+    };
+    PathBuf::from(normalized)
+}
+
+fn final_path(file: &std::fs::File) -> io::Result<PathBuf> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS};
+
+    let handle = file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+    let flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+    let mut buf = vec![0u16; 260];
+    // SAFETY: `handle` is a valid open file handle and `buf` is a writable UTF-16 buffer.
+    let mut len = unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, flags) } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len >= buf.len() {
+        buf.resize(len + 1, 0);
+        // SAFETY: `buf` is resized to hold the full UTF-16 path plus NUL terminator.
+        len = unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, flags) } as usize;
+        if len == 0 || len >= buf.len() {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let raw = String::from_utf16_lossy(&buf[..len]);
+    Ok(normalize_final_path(&raw))
+}
+
+/// A verified bundle script held open with `FILE_SHARE_READ` only (no write or
+/// delete sharing) so no process can modify, truncate, rename, or delete it (or
+/// its ancestor directories) between SHA-256 verification and execution across a
+/// UAC prompt.
+#[derive(Debug)]
+pub struct VerifiedScript {
+    path: PathBuf,
+    _file: std::fs::File,
+}
+
+impl VerifiedScript {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn open(rel: &str) -> io::Result<Self> {
+        let want = expected_sha256(rel)?;
+        let path = bundle().join(rel);
+        match Self::open_path(&path, rel, want) {
+            Ok(s) => Ok(s),
+            Err(e) if want.is_none() && e.kind() == io::ErrorKind::NotFound => {
+                let contrib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contrib/windows").join(rel);
+                if contrib.is_file() {
+                    return Self::open_path(&contrib, rel, None);
+                }
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(crate) fn open_path(path: &Path, rel: &str, expected: Option<&str>) -> io::Result<Self> {
+        let mut file = match crate::win::open_locked_read(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(io::Error::new(io::ErrorKind::NotFound, format!("{rel} is missing from Kiri's folder")));
+            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && path.is_dir() => {
+                return Err(io::Error::new(io::ErrorKind::NotFound, format!("{rel} is missing from Kiri's folder")));
+            }
+            Err(e) => return Err(e),
+        };
+        if !file.metadata()?.is_file() || !is_disk_file(&file) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{rel} is missing from Kiri's folder")));
+        }
+        let resolved = final_path(&file)?;
+        if let Some(want) = expected {
+            let got = sha256_reader(&mut file)?;
+            if got != want {
+                return Err(io::Error::other(format!("{rel} in Kiri's folder does not match this build (SHA-256 {got}); download Kiri again")));
+            }
+        }
+        Ok(Self { path: resolved, _file: file })
+    }
+}
+
 /// A file from the bundle, checked against its embedded SHA-256 so a file
 /// swapped in the unzipped folder (a drive-by download, another process)
 /// is refused rather than imported into WSL or installed on PATH. With no
 /// embedded hashes (a dev build) the file is used as is.
 pub(crate) fn verified(rel: &str) -> io::Result<PathBuf> {
     let path = bundle().join(rel);
-    let Some(want) = BUNDLE_SHA256.and_then(|m| m.split(';').find_map(|e| e.strip_prefix(rel).and_then(|r| r.strip_prefix('=')))) else {
-        // A debug build (plain `cargo build`) has no manifest and uses the
-        // file as is. A release must have one: otherwise building kiri-win on
-        // its own would quietly skip every bundle check.
-        if cfg!(debug_assertions) {
-            return Ok(path);
+    let Some(want) = expected_sha256(rel)? else {
+        if !path.is_file() {
+            let contrib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contrib/windows").join(rel);
+            if contrib.is_file() {
+                return Ok(contrib);
+            }
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{rel} is missing from Kiri's folder")));
         }
-        return Err(io::Error::other(format!("this build carries no checksum for {rel}; build the bundle with `cargo xtask windows`")));
+        return Ok(path);
     };
     if !path.is_file() {
-        return Err(io::Error::other(format!("{rel} is missing from Kiri's folder")));
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{rel} is missing from Kiri's folder")));
     }
     let got = sha256(&path)?;
     if got != want {
@@ -722,12 +885,11 @@ fn download(pin: &Pin, task_index: usize) -> io::Result<PathBuf> {
     Ok(dest)
 }
 
-pub(crate) fn sha256(path: &Path) -> io::Result<String> {
-    let mut f = std::fs::File::open(path)?;
+pub(crate) fn sha256_reader<R: Read>(reader: &mut R) -> io::Result<String> {
     let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let n = f.read(&mut buf)?;
+        let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
         }
@@ -736,15 +898,20 @@ pub(crate) fn sha256(path: &Path) -> io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+pub(crate) fn sha256(path: &Path) -> io::Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    sha256_reader(&mut f)
+}
+
 /// Runs kiri-admin.ps1 (contrib/windows, installed beside this exe) with
 /// `args` in an elevated PowerShell (Windows asks for approval) and returns
-/// its exit code; a refusal is "cancelled". A script file checked against
-/// this build's SHA-256, not script text in this binary run with
-/// -EncodedCommand: an elevated, hidden PowerShell fed an encoded script is
-/// what malware droppers do, and Defender quarantined kiri-win.exe 0.1.7 as
-/// Trojan:Win32/Bearfoos.A!ml for carrying it.
+/// its exit code; a refusal is "cancelled". A script file held open with
+/// `FILE_SHARE_READ` only and checked against this build's SHA-256, not script
+/// text in this binary run with -EncodedCommand: an elevated, hidden
+/// PowerShell fed an encoded script is what malware droppers do, and Defender
+/// quarantined kiri-win.exe 0.1.7 as Trojan:Win32/Bearfoos.A!ml for carrying it.
 fn elevated(args: &[&str]) -> io::Result<i32> {
-    let script = verified("kiri-admin.ps1")?;
+    let script = VerifiedScript::open("kiri-admin.ps1")?;
     match crate::win::elevated_script(&script, args) {
         // As before: anything that kept it from starting reads as declined.
         Err(e) => {
@@ -1246,9 +1413,9 @@ fn tools() -> io::Result<()> {
     // copy in this binary run through [scriptblock]::Create from Base64:
     // that is the textbook dropper, and Defender's heuristics flagged
     // kiri-win.exe 0.1.7 for it (Trojan:Win32/Bearfoos.A!ml).
-    let script = verified("setup-tools.ps1")?;
+    let script = VerifiedScript::open("setup-tools.ps1")?;
     let mut cmd = quiet("powershell.exe");
-    cmd.args(crate::win::PS_FILE).arg(&script).arg("-Bundle").arg(bundle());
+    cmd.args(crate::win::PS_FILE).arg(script.path()).arg("-Bundle").arg(bundle());
     if make_default {
         cmd.arg("-Default");
     }
@@ -1278,6 +1445,7 @@ fn tools() -> io::Result<()> {
         }
     }
     let status = child.wait()?;
+    drop(script);
     let err = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
     if !status.success() {
         let why = error
@@ -1340,6 +1508,7 @@ fn finish() {
     s.restart_after = None;
     s.last_error = None;
     save(&s);
+    clean_stale_downloads();
     crate::serve::set_setup_pending(false);
     let exe = dir().join("kiri-win.exe");
     if autostart {
@@ -1604,6 +1773,212 @@ pub fn on_message(msg: &str) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn wsl_output_is_read_in_any_language() {
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        // WSL appends an ASCII `Wsl/...` code to its errors in every
+        // language, so even a fully non-Latin message has NULs in its
+        // UTF-16 bytes and the check catches it whatever the script.
+        let code = "Error code: Wsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n";
+        let messages = [
+            "Error code: Wsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n".to_owned(),
+            format!("Für diese Anwendung ist die Komponente „Windows-Subsystem für Linux“ erforderlich. {code}"),
+            format!("Для этого приложения требуется дополнительный компонент подсистемы Windows для Linux. {code}"),
+            format!("此应用程序需要适用于 Linux 的 Windows 子系统组件。{code}"),
+            format!("このアプリケーションには Windows Subsystem for Linux の追加コンポーネントが必要です。{code}"),
+            format!("이 애플리케이션에는 Linux용 Windows 하위 시스템 구성 요소가 필요합니다. {code}"),
+            format!("هذا التطبيق يتطلب مكون Windows الفرعي لنظام Linux. {code}"),
+            format!("Εφαρμογή: απαιτείται το υποσύστημα Windows για Linux. {code}"),
+            format!("יישות זה דורש את רכיב Windows עבור Linux. {code}"),
+            format!("Энэ programa Linux üçün Windows podsistemi əlavə komponentini tələb edir. {code}"),
+        ];
+        for m in &messages {
+            assert_eq!(super::wsl_text(&utf16(m)), *m, "UTF-16: {m}");
+            assert_eq!(super::wsl_text(m.as_bytes()), *m, "UTF-8: {m}");
+            // With a byte-order mark: the mark goes.
+            assert_eq!(super::wsl_text(&[&[0xFF, 0xFE][..], &utf16(m)].concat()), *m, "UTF-16 BOM: {m}");
+            // Cut short at an odd byte (killed at its limit): no NULs left,
+            // and the code still reads.
+            let mut cut = utf16(m);
+            cut.truncate(cut.len() - 3);
+            let got = super::wsl_text(&cut);
+            assert!(!got.contains('\0') && m.starts_with(&got) && got.len() + 2 >= m.len(), "odd UTF-16: {got:?}");
+            assert!(super::nothing_listed(&cut) && super::component_required(&cut), "{m}");
+            assert!(super::nothing_listed(&utf16(m)) && super::component_required(&utf16(m)), "{m}");
+        }
+        // A distro list cut short at an odd byte loses the half unit, not a letter more.
+        assert_eq!(super::wsl_text(&utf16("kiri\r\nUbuntu")[..23]), "kiri\r\nUbunt");
+        // UTF-16 with no ASCII and no BOM is byte for byte valid UTF-8: only
+        // the mark tells it apart.
+        assert_eq!(super::wsl_text(&[&[0xFF, 0xFE][..], &utf16("ぁぃぅ")].concat()), "ぁぃぅ");
+    }
+
+    #[test]
+    fn linux_output_stays_utf8() {
+        // What a Linux command run through wsl.exe prints is UTF-8, colour
+        // codes and all, whatever its length.
+        for m in [
+            "\x1b[31merror:\x1b[0m kiri-start: no such file\n",
+            "\x1b[1mok\x1b[0m\r\n",
+            "Für\n",
+            "Für\r\n",
+            "Для\r\n",
+            // Even lengths with a terminal title (BEL), a spinner (BS), DEL,
+            // a C1 control and a literal replacement character.
+            "\x1b]0;kiri\x07ok\n",
+            "\x1b]8;;https://x\x07link\x1b]8;;\x07\n",
+            "|\x08/\x08-ok\n",
+            "a\x7fb\n",
+            "\u{9b}31mred\n",
+            "\u{fffd} ok\n",
+        ] {
+            assert_eq!(super::wsl_text(m.as_bytes()), m, "{m:?}");
+        }
+        // An invalid byte, even length: the rest stays as it was.
+        assert_eq!(super::wsl_text(b"ok \xff done\n"), "ok \u{fffd} done\n");
+        // A stray NUL in UTF-8, at an odd offset or not, even length or odd: dropped.
+        assert_eq!(super::wsl_text(b"o\0k\n"), "ok\n");
+        assert_eq!(super::wsl_text(b"error: \0 at the end\n"), "error:  at the end\n");
+        assert_eq!(super::wsl_text(b"error: \0at the end\n"), "error: at the end\n");
+        // A UTF-8 BOM goes too.
+        assert_eq!(super::wsl_text("\u{feff}ok\n".as_bytes()), "ok\n");
+    }
+
+    #[test]
+    fn a_turned_off_component_is_seen_in_any_language() {
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        assert!(super::component_required(&utf16("Для подсистемы Windows для Linux требуется дополнительный компонент.\r\nWsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n")));
+        assert!(super::component_required(b"Error code: Wsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n"));
+        assert!(!super::component_required(&utf16("Windows Subsystem for Linux has no installed distributions.\r\nError code: Wsl/WSL_E_DEFAULT_DISTRO_NOT_FOUND\r\n")));
+    }
+
+    /// kiri-admin.ps1 as installed beside kiri-win.exe.
+    const ADMIN_SCRIPT: &str = include_str!("../../../contrib/windows/kiri-admin.ps1");
+
+    /// The script's lines that are not comments.
+    fn admin_code() -> impl Iterator<Item = &'static str> {
+        ADMIN_SCRIPT.lines().filter(|l| !l.trim_start().starts_with('#'))
+    }
+
+    /// The code of the script's `if (<mode>) { ... }` block, up to the
+    /// next blank line.
+    fn admin_block(mode: &str) -> String {
+        let open = format!("if (${mode}) {{");
+        admin_code().skip_while(|l| !l.starts_with(&open)).take_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn the_admin_script_turns_on_both_wsl_components() {
+        let feature = |name: &str| admin_code().any(|l| l.contains(&format!("'/featurename:{name}'")));
+        assert!(feature("Microsoft-Windows-Subsystem-Linux"), "kiri-admin.ps1 must turn on the Subsystem for Linux component");
+        assert!(feature("VirtualMachinePlatform"), "kiri-admin.ps1 must turn on Virtual Machine Platform");
+        let args = admin_code().find(|l| l.starts_with("$featureArgs = ")).unwrap_or_default();
+        for a in ["'/online'", "'/enable-feature'", "'/all'", "'/norestart'"] {
+            assert!(args.contains(a), "$featureArgs lacks {a}");
+        }
+        assert!(admin_code().any(|l| l.contains("[switch]$Components")), "kiri-admin.ps1 has no -Components");
+        // Both modes run dism.exe with those arguments, and pass its code on.
+        for mode in ["Wsl", "Components"] {
+            let block = admin_block(mode);
+            assert!(block.contains(r#"System32\dism.exe" -ArgumentList $featureArgs"#), "-{mode} does not run dism.exe with $featureArgs:\n{block}");
+            assert!(block.contains("exit (DismFailed $features)"), "-{mode} does not pass dism.exe's code on:\n{block}");
+        }
+        assert!(admin_block("Components").contains("if ($features -eq 0 -or $features -eq 3010) { exit $features }"));
+    }
+
+    #[test]
+    fn the_admin_script_takes_one_mode_per_run() {
+        let check = admin_code().position(|l| l.contains("@($Wsl.IsPresent, $Components.IsPresent, $Dns.IsPresent, $CompactVhdx.IsPresent) -eq $true).Count -ne 1) { throw"));
+        let first_mode = admin_code().position(|l| l.starts_with("if ($Wsl) {"));
+        assert!(check.is_some() && check < first_mode, "kiri-admin.ps1 must refuse two modes before running either");
+        let compact = admin_block("CompactVhdx");
+        assert!(compact.contains("Optimize-VHD"), "kiri-admin.ps1 -CompactVhdx must try Optimize-VHD first:\n{compact}");
+        assert!(compact.contains(r#"System32\diskpart.exe"#), "kiri-admin.ps1 -CompactVhdx must fall back to System32\\diskpart.exe:\n{compact}");
+    }
+
+    #[test]
+    fn every_admin_script_exit_code_is_read() {
+        assert_eq!(super::admin_wsl_failed(0), None);
+        assert_eq!(super::admin_wsl_failed(3010), None);
+        // Every `exit` in the script's code, any case, inline comments and
+        // strings aside: a number, or dism.exe's own code passed on.
+        let mut codes = Vec::new();
+        for line in admin_code() {
+            let mut quote = None;
+            let code: String = line.chars().take_while(|&c| {
+                match (quote, c) {
+                    (None, '#') => return false,
+                    (None, '\'' | '"') => quote = Some(c),
+                    (Some(q), c) if c == q => quote = None,
+                    _ => {}
+                }
+                true
+            }).collect();
+            let lower = code.to_ascii_lowercase();
+            let words: Vec<&str> = lower.split(|c: char| c.is_whitespace() || c == ';' || c == '{' || c == '}').filter(|w| !w.is_empty()).collect();
+            for pair in words.windows(2).filter(|w| w[0] == "exit") {
+                match pair[1].parse::<i32>() {
+                    Ok(n) => codes.push(n),
+                    Err(_) => assert!(matches!(pair[1], "$features" | "(dismfailed"), "kiri-admin.ps1 exits with {:?}: {line}", pair[1]),
+                }
+            }
+            assert!(!words.last().is_some_and(|w| *w == "exit"), "a bare exit: {line}");
+        }
+        assert!(codes.contains(&21) && codes.contains(&22) && codes.contains(&23), "{codes:?}");
+        // Each code the script gives its own meaning has its own message: a
+        // code added to the script without one would fall to dism.exe's
+        // wording, so it must be listed here too.
+        let own = [
+            (21, "the WSL installer failed"),
+            (22, "the downloaded WSL installer changed on disk; try again"),
+            (23, "the WSL installer is not validly signed by Microsoft"),
+            (24, "Windows could not turn on WSL's optional components (dism.exe failed)"),
+        ];
+        for code in codes.into_iter().filter(|c| !matches!(c, 0 | 1 | 3010)) {
+            assert!(own.iter().any(|(c, _)| *c == code), "exit {code} from kiri-admin.ps1 has no message of its own");
+        }
+        for (code, why) in own {
+            assert_eq!(super::admin_wsl_failed(code).as_deref(), Some(why), "exit {code}");
+        }
+        assert_eq!(super::admin_wsl_failed(1).as_deref(), Some("the administrator step failed (exit code 1)"));
+        // dism.exe's code, passed on, is shown, and does not blame the BIOS.
+        assert_eq!(super::admin_wsl_failed(0x800F_081Fu32 as i32).as_deref(), Some("Windows could not turn on WSL's optional components (dism.exe exit code 0x800F081F)"));
+        assert_eq!(super::admin_wsl_failed(50).as_deref(), Some("Windows could not turn on WSL's optional components (dism.exe exit code 50)"));
+        assert!(!super::admin_wsl_failed(24).unwrap_or_default().contains("BIOS"));
+    }
+
+    #[test]
+    fn step_one_turns_on_the_components_alone_for_an_installed_wsl() {
+        use super::{admin_args, restart_after_admin, step_from, Saved, Wsl, COMPONENTS_STILL_OFF};
+        assert_eq!(admin_args(None), ["-Components"]);
+        assert_eq!(admin_args(Some(r"C:\wsl.msi")), ["-Wsl", "-Msi", r"C:\wsl.msi", "-Sha256", super::WSL_MSI.sha256]);
+
+        let ready = || "engine";
+        let never = |_: u64| false;
+        let always = |_: u64| true;
+        let fresh = Saved::default();
+        // No WSL: step 1, without asking about components.
+        assert_eq!(step_from(Wsl::Missing, &fresh, always, || panic!("asked"), ready), ("welcome", None));
+        // WSL answers but its component is off: step 1 again.
+        assert_eq!(step_from(Wsl::There, &fresh, always, || true, ready), ("welcome", None));
+        assert_eq!(step_from(Wsl::There, &fresh, always, || false, ready), ("engine", None));
+        // Turned on, and waiting for the restart: the restart step.
+        let waiting = Saved { restart_after: Some(5), components_on_at: Some(5), ..Saved::default() };
+        assert_eq!(step_from(Wsl::There, &waiting, never, || panic!("asked"), ready), ("restart", None));
+        // Restarted and still off: step 1, saying so.
+        assert_eq!(step_from(Wsl::There, &waiting, always, || true, ready), ("welcome", Some(COMPONENTS_STILL_OFF.to_owned())));
+        assert_eq!(step_from(Wsl::There, &waiting, always, || false, ready), ("engine", None));
+        // Silent: Choose a Linux, saying why.
+        assert_eq!(step_from(Wsl::Silent("slow".into()), &fresh, always, || panic!("asked"), ready), ("choose", Some("slow".into())));
+
+        // After the elevated run: restart on 3010, on a WSL that does not
+        // answer, or when the components still read as off.
+        assert!(restart_after_admin(3010, || panic!("asked"), || panic!("asked")));
+        assert!(restart_after_admin(0, || false, || panic!("asked")));
+        assert!(restart_after_admin(0, || true, || true));
+        assert!(!restart_after_admin(0, || true, || false));
+    }
+
+    #[test]
     fn a_failed_test_container_says_why() {
         let pull = "Unable to find image 'alpine:latest' locally\ndocker: Error response from daemon: the proxy http://127.0.0.1:7892 refused the connection or closed it: is it running? (network error: io: Connection refused (os error 111)).\nSee 'docker run --help'.\n";
         assert_eq!(super::test_failure(pull), "couldn't pull alpine: the proxy http://127.0.0.1:7892 refused the connection or closed it: is it running? (network error: io: Connection refused (os error 111))");
@@ -1695,20 +2070,290 @@ mod tests {
         assert_eq!(super::clean_distro_name("\0\0  \r\n\0"), None);
         assert_eq!(super::clean_distro_name(""), None);
 
-        let tmp = std::env::temp_dir().join(format!("kiri-setup-nul-{}.json", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kiri-setup-nul-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join("setup.json");
+
+        // `saved_from` itself proactively heals a legacy NUL-contaminated setup.json on disk.
         std::fs::write(&tmp, br#"{"done":true,"linux":"kiri","distro":"k\u0000i\u0000r\u0000i\u0000\r\u0000\n\u0000"}"#).unwrap();
         let loaded = super::saved_from(&tmp);
+        assert!(loaded.done);
+        assert_eq!(loaded.linux.as_deref(), Some("kiri"));
         assert_eq!(loaded.distro.as_deref(), Some("kiri"));
         assert!(!super::needs_setup(loaded.done, loaded.distro.as_deref(), || Some(vec!["kiri".to_owned()])));
-
-        super::save_to(&tmp, &loaded);
         let disk = std::fs::read_to_string(&tmp).unwrap();
         assert!(!disk.contains("\\u0000") && !disk.contains('\0'), "{disk}");
         assert!(disk.contains(r#""distro": "kiri""#), "{disk}");
+        assert!(disk.contains(r#""done": true"#), "{disk}");
+        assert!(disk.contains(r#""linux": "kiri""#), "{disk}");
 
+        // Already-clean setup.json is left untouched (no needless rewrite).
+        let sentinel = br#"{"done":true,"linux":"kiri","distro":"kiri"}"#;
+        std::fs::write(&tmp, sentinel).unwrap();
+        let clean_loaded = super::saved_from(&tmp);
+        assert_eq!(clean_loaded.distro.as_deref(), Some("kiri"));
+        assert_eq!(std::fs::read(&tmp).unwrap(), sentinel);
+
+        // BOM + whitespace heals on disk as well.
+        std::fs::write(&tmp, "{\"done\":true,\"distro\":\"\u{feff}  Ubuntu-24.04  \"}").unwrap();
+        let bom_loaded = super::saved_from(&tmp);
+        assert_eq!(bom_loaded.distro.as_deref(), Some("Ubuntu-24.04"));
+        let disk_bom = std::fs::read_to_string(&tmp).unwrap();
+        assert!(!disk_bom.contains('\u{feff}') && disk_bom.contains(r#""distro": "Ubuntu-24.04""#), "{disk_bom}");
+
+        // NUL-only distro heals to null on disk.
         std::fs::write(&tmp, br#"{"done":true,"distro":"\u0000 \u0000"}"#).unwrap();
         let empty = super::saved_from(&tmp);
         assert_eq!(empty.distro, None);
-        let _ = std::fs::remove_file(&tmp);
+        let disk_empty = std::fs::read_to_string(&tmp).unwrap();
+        assert!(!disk_empty.contains("\\u0000") && disk_empty.contains(r#""distro": null"#), "{disk_empty}");
+
+        // Read-only NUL-contaminated file must still return cleaned distro without failing startup or leaving temp files.
+        let ro_raw = br#"{"done":true,"distro":"k\u0000i\u0000r\u0000i\u0000"}"#;
+        std::fs::write(&tmp, ro_raw).unwrap();
+        let mut perms = std::fs::metadata(&tmp).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&tmp, perms).unwrap();
+        let ro_loaded = super::saved_from(&tmp);
+        assert_eq!(ro_loaded.distro.as_deref(), Some("kiri"));
+        assert_eq!(std::fs::read(&tmp).unwrap(), ro_raw);
+
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["setup.json"]);
+
+        let mut perms = std::fs::metadata(&tmp).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&tmp, perms).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_from_accepts_leading_utf8_bom() {
+        let root = std::env::temp_dir().join(format!("kiri-setup-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dl = root.join("downloads");
+        std::fs::create_dir_all(&dl).unwrap();
+        let wsl_msi = dl.join("wsl.msi");
+        std::fs::write(&wsl_msi, b"installer").unwrap();
+
+        let setup_path = root.join("setup.json");
+        let mut with_bom = vec![0xEF, 0xBB, 0xBF];
+        with_bom.extend_from_slice(br#"{"done":true,"linux":"kiri","distro":"kiri"}"#);
+        std::fs::write(&setup_path, &with_bom).unwrap();
+
+        let loaded = super::saved_from(&setup_path);
+        assert!(loaded.done, "BOM-prefixed setup.json must still parse done=true");
+        assert_eq!(loaded.linux.as_deref(), Some("kiri"));
+        assert_eq!(loaded.distro.as_deref(), Some("kiri"));
+        assert_eq!(std::fs::read(&setup_path).unwrap(), with_bom, "clean BOM-prefixed file is not needlessly rewritten");
+
+        super::clean_stale_downloads_in(&root);
+        assert!(!dl.exists(), "BOM-prefixed setup.json with done=true must still clean downloads");
+
+        // BOM prefix combined with legacy NUL-contaminated distro still parses and self-heals.
+        let mut bom_and_nul = vec![0xEF, 0xBB, 0xBF];
+        bom_and_nul.extend_from_slice(br#"{"done":true,"distro":"k\u0000i\u0000r\u0000i\u0000"}"#);
+        std::fs::write(&setup_path, &bom_and_nul).unwrap();
+        let healed = super::saved_from(&setup_path);
+        assert!(healed.done);
+        assert_eq!(healed.distro.as_deref(), Some("kiri"));
+        let disk = std::fs::read(&setup_path).unwrap();
+        assert!(!disk.starts_with(&[0xEF, 0xBB, 0xBF]), "self-healed setup.json must be clean UTF-8");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clean_stale_downloads_deletes_only_when_setup_done_is_true() {
+        let root = std::env::temp_dir().join(format!("kiri-setup-dl-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dl = root.join("downloads");
+        std::fs::create_dir_all(&dl).unwrap();
+        let wsl_msi = dl.join("wsl.3.0.3.0.x64.msi");
+        std::fs::write(&wsl_msi, b"installer").unwrap();
+
+        // 1. Missing setup.json -> done is false -> keeps downloads intact.
+        super::clean_stale_downloads_in(&root);
+        assert!(wsl_msi.is_file(), "must keep downloads when setup.json is missing");
+
+        // 2. setup.json with done: false -> keeps downloads intact for reboot/resume.
+        super::save_to(&root.join("setup.json"), &super::Saved { done: false, linux: Some("ubuntu".into()), ..Default::default() });
+        super::clean_stale_downloads_in(&root);
+        assert!(wsl_msi.is_file(), "must keep downloads while setup done == false");
+
+        // 3. setup.json with done: true -> removes downloads directory.
+        super::save_to(&root.join("setup.json"), &super::Saved { done: true, linux: Some("ubuntu".into()), ..Default::default() });
+        super::clean_stale_downloads_in(&root);
+        assert!(!dl.exists(), "must remove downloads once setup done == true");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verified_script_locks_against_tampering_until_dropped() {
+        use std::os::windows::process::CommandExt;
+
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let root = std::env::temp_dir().join(format!("kiri-setup-script-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("bundle");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("kiri-admin.ps1");
+        let body = b"Write-Output 'kiri-locked-ps-ok'\r\nexit 0\r\n";
+        std::fs::write(&script_path, body).unwrap();
+        let expected = super::sha256_reader(&mut &body[..]).unwrap();
+
+        let verified = super::VerifiedScript::open_path(&script_path, "kiri-admin.ps1", Some(&expected)).unwrap();
+        // Read-only openings (including a second VerifiedScript guard) succeed under FILE_SHARE_READ.
+        let concurrent = super::VerifiedScript::open_path(&script_path, "kiri-admin.ps1", Some(&expected)).unwrap();
+        assert!(std::fs::File::open(verified.path()).is_ok());
+        drop(concurrent);
+
+        // Modifying, truncating, renaming, or deleting the script or its parent fails while held.
+        let write_err = std::fs::write(&script_path, b"Write-Output 'tampered'\r\n").unwrap_err();
+        assert_eq!(write_err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "write: {write_err}");
+
+        let open_write_err = std::fs::OpenOptions::new().write(true).open(&script_path).unwrap_err();
+        assert_eq!(open_write_err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "open write: {open_write_err}");
+
+        let trunc_err = std::fs::OpenOptions::new().write(true).truncate(true).open(&script_path).unwrap_err();
+        assert_eq!(trunc_err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "truncate: {trunc_err}");
+
+        let rename_err = std::fs::rename(&script_path, dir.join("renamed.ps1")).unwrap_err();
+        assert_eq!(rename_err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "rename: {rename_err}");
+
+        let delete_err = std::fs::remove_file(&script_path).unwrap_err();
+        assert_eq!(delete_err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "delete: {delete_err}");
+
+        let dir_rename_err = std::fs::rename(&dir, root.join("bundle-renamed")).unwrap_err();
+        assert!(dir_rename_err.kind() == std::io::ErrorKind::PermissionDenied || dir_rename_err.raw_os_error() == Some(ERROR_SHARING_VIOLATION), "dir rename: {dir_rename_err}");
+
+        // Real powershell.exe -ExecutionPolicy Bypass -File can open and run the FILE_SHARE_READ-locked script.
+        let out = crate::win::tool("powershell.exe")
+            .creation_flags(super::CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .args(crate::win::PS_FILE)
+            .arg(verified.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "powershell failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("kiri-locked-ps-ok"));
+
+        // Dropping VerifiedScript releases the lock cleanly.
+        drop(verified);
+        std::fs::write(&script_path, b"Write-Output 'unlocked'\r\n").unwrap();
+        let moved = dir.join("moved.ps1");
+        std::fs::rename(&script_path, &moved).unwrap();
+        std::fs::remove_file(&moved).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verified_script_rejects_mismatch_missing_and_resolves_junctions() {
+        let root = std::env::temp_dir().join(format!("kiri-setup-script-edge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real = root.join("real");
+        let junc = root.join("junc");
+        std::fs::create_dir_all(&real).unwrap();
+
+        // Missing file preserves ErrorKind::NotFound (required for storage::compact_vhdx fallback).
+        let missing = real.join("kiri-admin.ps1");
+        let missing_err = super::VerifiedScript::open_path(&missing, "kiri-admin.ps1", None).unwrap_err();
+        assert_eq!(missing_err.kind(), std::io::ErrorKind::NotFound, "{missing_err}");
+
+        // Directory at script path also fails cleanly with NotFound.
+        let dir_err = super::VerifiedScript::open_path(&real, "kiri-admin.ps1", None).unwrap_err();
+        assert_eq!(dir_err.kind(), std::io::ErrorKind::NotFound, "{dir_err}");
+
+        // Hash mismatch refuses and releases its lock immediately.
+        let script = real.join("kiri-admin.ps1");
+        let body = b"Write-Output 'ok'\r\n";
+        std::fs::write(&script, body).unwrap();
+        let wrong = "0".repeat(64);
+        let mismatch_err = super::VerifiedScript::open_path(&script, "kiri-admin.ps1", Some(&wrong)).unwrap_err();
+        assert!(mismatch_err.to_string().contains("does not match this build"), "{mismatch_err}");
+        std::fs::write(&script, body).unwrap();
+
+        // Opening through a junction resolves verified.path() to the real locked target
+        // (or fails with ERROR_UNTRUSTED_MOUNT_POINT 448 under RedirectionGuard).
+        let expected = super::sha256_reader(&mut &body[..]).unwrap();
+        let mk = super::quiet("cmd.exe")
+            .args(["/c", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&real)
+            .output()
+            .unwrap();
+        assert!(mk.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&mk.stderr));
+        let via_junc = junc.join("kiri-admin.ps1");
+        match super::VerifiedScript::open_path(&via_junc, "kiri-admin.ps1", Some(&expected)) {
+            Ok(verified) => {
+                let canon_script = super::final_path(&std::fs::File::open(&script).unwrap()).unwrap();
+                assert_eq!(verified.path(), canon_script.as_path(), "resolved path must bypass junction");
+                // Even if an attacker deletes the junction after open, verified.path() stays valid and locked.
+                std::fs::remove_dir(&junc).unwrap();
+                assert_eq!(std::fs::write(&script, b"tamper").unwrap_err().raw_os_error(), Some(32));
+                drop(verified);
+            }
+            Err(e) if e.raw_os_error() == Some(448) => {
+                std::fs::remove_dir(&junc).unwrap();
+            }
+            Err(e) => panic!("unexpected junction open error: {e}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn final_path_normalizes_multibyte_drive_paths_and_preserves_volume_guid() {
+        use std::os::windows::process::CommandExt;
+
+        let seg = "日本語".repeat(28); // 84 UTF-16 code units (< 248), 252 UTF-8 bytes (>= 248)
+        let raw_drive = format!(r"\\?\C:\Users\{seg}\kiri-admin.ps1");
+        let stripped = raw_drive.strip_prefix(r"\\?\").unwrap();
+        assert!(stripped.len() >= 248 && stripped.encode_utf16().count() < 248);
+        assert_eq!(super::normalize_final_path(&raw_drive), std::path::Path::new(stripped));
+        assert_eq!(super::normalize_final_path(r"\\?\UNC\server\share\kiri-admin.ps1"), std::path::Path::new(r"\\server\share\kiri-admin.ps1"));
+        let vol = r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\kiri\kiri-admin.ps1";
+        assert_eq!(super::normalize_final_path(vol), std::path::Path::new(vol));
+
+        // End-to-end on real NTFS: >= 248 UTF-8 bytes with < 248 UTF-16 units strips `\\?\` so PowerShell -File succeeds.
+        let root = std::env::temp_dir().join(format!("kiri-setup-multibyte-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let uni_dir = root.join(&seg);
+        std::fs::create_dir_all(&uni_dir).unwrap();
+        let script_path = uni_dir.join("kiri-admin.ps1");
+        let body = b"Write-Output 'kiri-multibyte-ok'\r\nexit 0\r\n";
+        std::fs::write(&script_path, body).unwrap();
+        let expected = super::sha256_reader(&mut &body[..]).unwrap();
+
+        let verified = super::VerifiedScript::open_path(&script_path, "kiri-admin.ps1", Some(&expected)).unwrap();
+        let verified_str = verified.path().to_string_lossy();
+        assert!(verified_str.len() >= 248 && verified_str.encode_utf16().count() < 248, "{verified_str}");
+        assert!(!verified_str.starts_with(r"\\?\"), "must strip verbatim drive prefix on non-ASCII path: {verified_str}");
+
+        let out = crate::win::tool("powershell.exe")
+            .creation_flags(super::CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .args(crate::win::PS_FILE)
+            .arg(verified.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "powershell failed on multibyte path: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("kiri-multibyte-ok"));
+
+        drop(verified);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn admin_script_checks_exact_microsoft_organization() {
+        let wsl_block = admin_block("Wsl");
+        assert!(wsl_block.contains("$sig.Status -ne 'Valid'"), "missing Status check:\n{wsl_block}");
+        assert!(wsl_block.contains("O=Microsoft Corporation"), "missing exact O=Microsoft Corporation check:\n{wsl_block}");
+        assert!(!wsl_block.contains("*Microsoft*"), "loose *Microsoft* wildcard must be removed:\n{wsl_block}");
     }
 }

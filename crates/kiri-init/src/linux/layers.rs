@@ -92,6 +92,14 @@ fn fresh_tmp_for_size(root: &Path, digest: &str, compressed_bytes: u64) -> io::R
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free temporary layer folder"))
 }
 
+/// Parses an uncompressed `sha256:<64 lowercase hex>` diff_id line from a
+/// `.done` or `.staging` marker file.
+pub fn parse_recorded_diff_id(raw: &str) -> Option<String> {
+    let trimmed = raw.lines().next().unwrap_or("").trim();
+    let hex = trimmed.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then(|| trimmed.to_owned())
+}
+
 /// Returns the verified uncompressed `sha256:<64 lowercase hex>` diff_id stored
 /// in `<hex>.done`, or `None` if the layer is absent or its marker predates
 /// protocol 14.
@@ -102,9 +110,80 @@ pub fn recorded_diff_id(root: &Path, digest: &str) -> Option<String> {
     let raw = fs::read_to_string(marker(root, digest).ok()?)
         .ok()
         .or_else(|| fs::read_to_string(staging_marker(root, digest).ok()?).ok())?;
-    let trimmed = raw.lines().next().unwrap_or("").trim();
-    let hex = trimmed.strip_prefix("sha256:")?;
-    (hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then(|| trimmed.to_owned())
+    parse_recorded_diff_id(&raw)
+}
+
+/// Scans `root` for committed `<hex>.done` layer markers, ignoring `.staging`,
+/// `.tmp-*`, `.stale-*`, symlinks, and incomplete layers without a directory.
+/// Returns sorted `(hex, diff_id, unpacked_bytes)` entries where `diff_id` is
+/// empty if the `.done` marker has no verified `sha256:<64 hex>` diff_id.
+pub fn inventory(root: &Path) -> io::Result<Vec<(String, String, u64)>> {
+    let read = match fs::read_dir(root) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut entries = Vec::new();
+    for entry in read {
+        let entry = entry?;
+        let fname = entry.file_name();
+        let Some(name) = fname.to_str() else { continue };
+        let Some(h) = name.strip_suffix(".done") else { continue };
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let done_path = entry.path();
+        let Ok(done_meta) = fs::symlink_metadata(&done_path) else { continue };
+        if !done_meta.file_type().is_file() {
+            continue;
+        }
+        let layer_dir = root.join(h);
+        let Ok(dir_meta) = fs::symlink_metadata(&layer_dir) else { continue };
+        if !dir_meta.file_type().is_dir() {
+            continue;
+        }
+        let raw = match fs::read_to_string(&done_path) {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let diff_id = parse_recorded_diff_id(&raw).unwrap_or_default();
+        let unpacked_bytes = layer_disk_usage(&layer_dir);
+        entries.push((h.to_owned(), diff_id, unpacked_bytes));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries)
+}
+
+/// Disk bytes allocated under `root` on `root`'s own filesystem, deduplicating
+/// hard links and never following symbolic links.
+fn layer_disk_usage(root: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(top) = fs::symlink_metadata(root) else { return 0 };
+    if !top.file_type().is_dir() {
+        return 0;
+    }
+    let dev = top.dev();
+    let mut seen = std::collections::HashSet::new();
+    let mut total = top.blocks().saturating_mul(512);
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(read) = fs::read_dir(&dir) else { continue };
+        for entry in read.flatten() {
+            let path = entry.path();
+            let Ok(m) = fs::symlink_metadata(&path) else { continue };
+            if m.dev() != dev {
+                continue;
+            }
+            if m.nlink() > 1 && !m.file_type().is_dir() && !seen.insert(m.ino()) {
+                continue;
+            }
+            total = total.saturating_add(m.blocks().saturating_mul(512));
+            if m.file_type().is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    total
 }
 
 /// Reads exactly `begin.size` bytes of blob from `stream` and unpacks them.
@@ -268,6 +347,7 @@ fn install_opts(root: &Path, digest: &str, diff_id: &str, tmp: &Path, final_dir:
     if sync {
         sync_fs(tmp)?;
     }
+    super::selinux::ensure_ro_layer_label(tmp);
     let mark = if sync { marker(root, digest)? } else { staging_marker(root, digest)? };
     let _ = fs::remove_file(&mark);
     if final_dir.exists() {
@@ -593,7 +673,7 @@ pub(super) fn untar(reader: impl Read, dest: &Path) -> io::Result<u64> {
 
 /// [`untar`], with how a user namespace is detected passed in, so tests can
 /// say "in one" without making one.
-fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bool) -> io::Result<u64> {
+pub(super) fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bool) -> io::Result<u64> {
     // Only looked at once a device or fifo entry turns up.
     let mut userns = None;
     let raw_pax: super::tarnum::RawPaxSlot = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -613,13 +693,27 @@ fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bool) -> io::
     let mut total = 0u64;
     // Each directory's time, set once the layer is unpacked: tar-rs gives a
     // directory none, and what is unpacked into it later would move it.
+    // Cap total tar entries and whiteout mutations per layer so a tiny
+    // compressed archive cannot amplify into millions of mknod/setxattr ops.
+    const MAX_LAYER_ENTRIES: usize = 500_000;
+    const MAX_LAYER_WHITEOUTS: usize = 100_000;
+    let mut entry_count = 0usize;
+    let mut whiteout_count = 0usize;
     let mut dir_times = Vec::new();
     for entry in archive.entries()? {
+        entry_count += 1;
+        if entry_count > MAX_LAYER_ENTRIES {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("layer exceeds {MAX_LAYER_ENTRIES} tar entries")));
+        }
         let mut entry = entry?;
         let entry_pax = raw_pax.borrow_mut().take();
         let path = entry.path()?.into_owned();
         let name = path.file_name().map(|n| n.as_bytes()).unwrap_or_default();
         if let Some(hidden) = name.strip_prefix(b".wh.") {
+            whiteout_count += 1;
+            if whiteout_count > MAX_LAYER_WHITEOUTS {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("layer exceeds {MAX_LAYER_WHITEOUTS} whiteout entries")));
+            }
             // `.wh.`, `.wh..` and `.wh...` would hide the directory itself or its parent.
             if matches!(hidden, b"" | b"." | b"..") {
                 return Err(escapes());
@@ -2068,6 +2162,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn trusted_xattrs_from_a_layer_are_dropped() {
+        assert!(!xattr_from_input(b"trusted.overlay.redirect"));
+        assert!(!xattr_from_input(b"trusted.overlay.metacopy"));
+        assert!(!xattr_from_input(b"trusted.overlay.opaque"));
+        assert!(!xattr_from_input(b"trusted.anything"));
+        assert!(xattr_from_input(b"security.capability"));
+        assert!(xattr_from_input(b"user.kiri"));
+        let mut b = tar::Builder::new(Vec::new());
+        b.append_pax_extensions([("SCHILY.xattr.trusted.overlay.redirect", &b"/etc"[..])]).unwrap();
+        let mut h = header(0, 0o755);
+        h.set_entry_type(tar::EntryType::Directory);
+        b.append_data(&mut h, "./d", &b""[..]).unwrap();
+        let bytes = b.into_inner().unwrap();
+        let dest = scratch("trusted");
+        untar(&bytes[..], &dest).unwrap();
+        let p = sys::cstr(&dest.join("d")).unwrap();
+        // SAFETY: valid path and name; a zero-length probe.
+        let n = unsafe { libc::lgetxattr(p.as_ptr(), c"trusted.overlay.redirect".as_ptr(), std::ptr::null_mut(), 0) };
+        assert!(n < 0, "a layer set trusted.overlay.redirect");
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    /// A macOS tar's `com.apple.*` xattr (no such namespace on Linux) is
+    /// skipped, not a failed layer.
+    #[test]
+    fn foreign_xattrs_are_skipped() {
+        let mut b = tar::Builder::new(Vec::new());
+        b.append_pax_extensions([("SCHILY.xattr.com.apple.provenance", &b"\x01\x02"[..]), ("SCHILY.xattr.user.kiri", &b"1"[..])]).unwrap();
+        let mut h = header(1, 0o644);
+        b.append_data(&mut h, "./icid", &b"x"[..]).unwrap();
+        let bytes = b.into_inner().unwrap();
+        let dest = scratch("xattrs");
+        untar(&bytes[..], &dest).expect("a foreign xattr must not fail the layer");
+        assert_eq!(fs::read_to_string(dest.join("icid")).unwrap(), "x");
+        let _ = fs::remove_dir_all(&dest);
+    }
+
     /// A layer whose first entry makes `foo` a symlink to `/` and whose
     /// second writes `foo/x` must not write outside the layer directory.
     #[test]
@@ -3335,5 +3467,57 @@ mod tests {
 
         drop(guard);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn inventory_returns_only_committed_done_layers_sorted_ignoring_staging() {
+        let root = scratch("inventory");
+        let hex_a = "a".repeat(64);
+        let hex_b = "b".repeat(64);
+        let hex_c = "c".repeat(64);
+        let hex_d = "d".repeat(64);
+        let hex_e = "e".repeat(64);
+        let diff_b = format!("sha256:{}", "1".repeat(64));
+
+        // Legacy layer `a`: valid `.done` (empty -> empty diff_id) + directory.
+        fs::create_dir_all(root.join(&hex_a)).unwrap();
+        fs::write(root.join(format!("{hex_a}.done")), b"").unwrap();
+        fs::write(root.join(&hex_a).join("f"), vec![b'a'; 8192]).unwrap();
+
+        // Layer `b`: `.done` with verified diff_id, hard link counted once, symlink not followed.
+        let outside = root.join("outside-file");
+        fs::write(&outside, vec![b'z'; 256 * 1024]).unwrap();
+        fs::create_dir_all(root.join(&hex_b)).unwrap();
+        fs::write(root.join(&hex_b).join("data"), vec![b'b'; 64 * 1024]).unwrap();
+        fs::hard_link(root.join(&hex_b).join("data"), root.join(&hex_b).join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(&hex_b).join("sym")).unwrap();
+        fs::write(root.join(format!("{hex_b}.done")), diff_b.as_bytes()).unwrap();
+
+        // Staged layer `c`: `.staging` only, must be ignored.
+        fs::create_dir_all(root.join(&hex_c)).unwrap();
+        fs::write(root.join(&hex_c).join("staged"), b"pending").unwrap();
+        fs::write(root.join(format!("{hex_c}.staging")), format!("sha256:{}\n1\n", "2".repeat(64))).unwrap();
+
+        // Orphan directory `d`, orphan `.done` `e`, `.tmp-*`, `.stale-*`, non-hex, symlinked `.done`: all ignored.
+        fs::create_dir_all(root.join(&hex_d)).unwrap();
+        fs::write(root.join(format!("{hex_e}.done")), format!("sha256:{}", "3".repeat(64))).unwrap();
+        fs::create_dir_all(root.join(format!(".tmp-{hex_a}-1-1"))).unwrap();
+        fs::create_dir_all(root.join(format!(".stale-{hex_a}-1-0"))).unwrap();
+        fs::create_dir_all(root.join("nothex")).unwrap();
+        fs::write(root.join("nothex.done"), diff_b.as_bytes()).unwrap();
+        let hex_f = "f".repeat(64);
+        fs::create_dir_all(root.join(&hex_f)).unwrap();
+        std::os::unix::fs::symlink(root.join(format!("{hex_b}.done")), root.join(format!("{hex_f}.done"))).unwrap();
+
+        let got = inventory(&root).unwrap();
+        assert_eq!(got.len(), 2, "only committed .done layers expected: {got:?}");
+        assert_eq!(got[0].0, hex_a);
+        assert_eq!(got[0].1, "");
+        assert!(got[0].2 >= 8192, "expected disk blocks >= 8192, got {}", got[0].2);
+        assert_eq!(got[1].0, hex_b);
+        assert_eq!(got[1].1, diff_b);
+        assert!((64 * 1024..256 * 1024).contains(&got[1].2), "hardlink double-counted or outside symlink followed: {}", got[1].2);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

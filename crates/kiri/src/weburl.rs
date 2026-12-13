@@ -8,12 +8,14 @@
 //! a browser could read as another host.
 
 /// Kiri's own pages, opened as they are written.
-const EXACT: [&str; 13] = [
+const EXACT: [&str; 15] = [
     "https://runkiri.com",
     "https://runkiri.com/releases/",
     "https://runkiri.com/share/notice",
+    "https://developer.runkiri.com/plugins/",
     "https://canestack.com",
     "https://kiri.canestack.com",
+    "https://runkiri.com/forum",
     "https://discord.gg/K5A8wuqcC",
     "https://x.com/runkiri",
     "https://github.com/libracoder/kiri",
@@ -39,6 +41,9 @@ pub fn allowed(url: &str) -> bool {
     }
     if let Some(rest) = url.strip_prefix("https://docs.docker.com/go/") {
         return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-/".contains(&b));
+    }
+    if let Some(rest) = url.strip_prefix("https://runkiri.com/plugins/") {
+        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_/".contains(&b));
     }
     local(url)
 }
@@ -123,6 +128,7 @@ mod tests {
             "https://runkiri.com/share/notice",
             "https://canestack.com",
             "https://kiri.canestack.com",
+            "https://runkiri.com/forum",
             "https://discord.gg/K5A8wuqcC",
             "https://x.com/runkiri",
             "https://github.com/libracoder/kiri",

@@ -14,7 +14,9 @@ pub mod diffid;
 #[doc(hidden)]
 pub mod fault;
 pub mod jsonfile;
+pub mod layout;
 pub mod mirror;
+pub mod oci;
 mod proc;
 pub mod reference;
 pub mod registry;
@@ -26,7 +28,7 @@ pub mod tags;
 
 pub use cancel::Cancel;
 pub use config::{Insecure, RegistryConfig};
-pub use connect::tls_config;
+pub use connect::{agent_from_config, connector, socks5_connect_with, tls_config};
 pub use mirror::Mirror;
 pub use reference::Reference;
 pub use registry::{

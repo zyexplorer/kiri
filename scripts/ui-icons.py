@@ -95,7 +95,7 @@ PHOSPHOR_ICONS = {"stack": "stack", "cube": "cube", "database": "database", "net
                   "firstaid": "first-aid", "gradcap": "graduation-cap", "lightbulb": "lightbulb",
                   "fingerprint": "fingerprint", "compass": "compass", "flag": "flag", "trophy": "trophy",
                   "timer": "timer", "infinity": "infinity", "diamond": "diamond", "circles": "circles-three-plus",
-                  "train": "train", "cloudarrow": "cloud-arrow-up", "buildings": "buildings"}
+                  "train": "train", "cloudarrow": "cloud-arrow-up", "buildings": "buildings", "user": "user-circle", "usersthree": "users-three", "arrowupright": "arrow-up-right"}
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_JS = os.path.join(ROOT, "crates/kiri/src/ui/icons.js")
