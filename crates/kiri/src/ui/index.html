@@ -19736,9 +19736,12 @@ function notesCommitRename() {
   const el = $("note-rename");
   if (!N.renaming || !el) { N.renaming = null; renderNotes(); return; }
   const name = el.value.trim();
-  const { id, kind } = N.renaming;
+  const { id, kind, value } = N.renaming;
   N.renaming = null;
   if (!name) { renderNotes(); return; }
+  // Blur / Enter with the same name: leave edit mode quietly. A same-name
+  // folder rename would otherwise hit "Folder already exists" (dest is itself).
+  if (name === String(value || "").trim()) { renderNotes(); return; }
   send("noterename", { id, value: { name } });
   if (kind === "note" && N.id === id) N.title = name;
   renderNotes();

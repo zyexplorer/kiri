@@ -369,9 +369,19 @@ t("folder row rename and delete from acts", () => {
   if (!input) throw new Error("folder rename input missing");
   eq(ui.notes.renaming?.id, "ops", "folder renaming");
   eq(ui.notes.renaming?.kind, "folder", "folder kind");
-  input.value = "prod";
+  // Unchanged name (blur/Enter): leave edit mode, do not send noterename.
   sent.length = 0;
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  if (sent.some((m) => m.type === "noterename")) throw new Error("unchanged rename must not send: " + JSON.stringify(sent));
+  eq(ui.notes.renaming, null, "renaming cleared after no-op");
+  const rename2 = $("content").querySelector('[data-notefolder="ops"] [data-noterenameui]');
+  if (!rename2) throw new Error("folder rename button missing after no-op");
+  rename2.click();
+  const input2 = $("note-rename");
+  if (!input2) throw new Error("folder rename input missing again");
+  input2.value = "prod";
+  sent.length = 0;
+  input2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   if (!sent.some((m) => m.type === "noterename" && m.id === "ops" && m.value?.name === "prod")) {
     throw new Error(JSON.stringify(sent));
   }

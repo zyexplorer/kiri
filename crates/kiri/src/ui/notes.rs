@@ -525,6 +525,11 @@ fn rename_entry(dir: &Path, id: &str, value: &serde_json::Value) -> io::Result<S
         }
         let parent = folder.parent().unwrap_or(dir);
         let dest = parent.join(&slug);
+        // Same path = no-op (UI blur without edits). Treat as success so the
+        // page does not toast "Folder already exists" for an unchanged name.
+        if dest == folder {
+            return Ok(id.to_string());
+        }
         if dest.exists() {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Folder already exists"));
         }
@@ -1189,6 +1194,11 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(tree[0]["kind"], "folder");
         assert_eq!(tree[0]["children"][0]["kind"], "note");
+        // Same display name → same slug path: no-op, not "already exists".
+        assert_eq!(
+            rename_entry(&dir, &folder, &serde_json::json!({"name": "Ops Docs"})).unwrap(),
+            folder
+        );
         let renamed = rename_entry(&dir, &folder, &serde_json::json!({"name": "prod"})).unwrap();
         assert_eq!(renamed, "prod");
         let stem = id.split('/').next_back().unwrap();
