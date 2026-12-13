@@ -958,11 +958,17 @@ pub fn install_staged() -> io::Result<String> {
 /// binary). Running containers stop; those with a restart policy start again.
 #[cfg(windows)]
 pub fn restart_engine() -> io::Result<()> {
+    let from = dir();
+    // Sync copies whatever `kiri` is beside this app. A UI-only rebuild (or a
+    // stale install folder) leaves an older musl engine there: WSL comes back
+    // on that version and we used to report a vague "did not restart". Refuse
+    // up front when the Windows-side engine is not this build.
+    ensure_windows_engine_matches(&from)?;
     let distro = crate::setup::saved_distro().ok_or_else(|| io::Error::other("Kiri's Linux is not set up"))?;
     let script = if distro == crate::setup::KIRI_DISTRO {
-        format!("( {} ) >/dev/null || exit 1; pkill -f '/usr/local/bin/[k]iri bridge'; /usr/local/bin/kiri-start --restart", crate::wslsync::sync_script(&dir(), "", true))
+        format!("( {} ) >/dev/null || exit 1; pkill -f '/usr/local/bin/[k]iri bridge'; /usr/local/bin/kiri-start --restart", crate::wslsync::sync_script(&from, "", true))
     } else {
-        let install = crate::setup::to_wsl(&distro, &dir().join("install.sh"))?;
+        let install = crate::setup::to_wsl(&distro, &from.join("install.sh"))?;
         format!("sh {} && pkill -f '/usr/local/bin/[k]iri bridge'; true", crate::wslsync::sh_quote(&install))
     };
     let mut cmd = crate::win::tool("wsl.exe");
@@ -989,6 +995,29 @@ pub fn restart_engine() -> io::Result<()> {
         Some(v) => format!("the engine came back on {v}, not {CURRENT}"),
         None => "the engine did not come back".to_owned(),
     }))
+}
+
+/// True when `path` (the musl `kiri` next to kiri-win) embeds this app's
+/// version string. Same check `cargo xtask windows` uses on the bundle.
+#[cfg(windows)]
+fn engine_file_has_current(path: &Path) -> io::Result<bool> {
+    let bytes = std::fs::read(path)?;
+    Ok(bytes.windows(CURRENT.len()).any(|w| w == CURRENT.as_bytes()))
+}
+
+#[cfg(windows)]
+fn ensure_windows_engine_matches(from: &Path) -> io::Result<()> {
+    let engine = from.join("kiri");
+    if !engine.is_file() {
+        return Err(io::Error::other(format!("no engine binary at {} — install or rebuild the Windows bundle", engine.display())));
+    }
+    if engine_file_has_current(&engine)? {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "the engine files in {} are not Kiri {CURRENT} (UI is {CURRENT}). Rebuild with `cargo xtask windows-dev` or reinstall the {CURRENT} MSI, then restart the engine",
+        from.display()
+    )))
 }
 
 /// Whether `msi` is a Kiri installer of the version `promised`, newer than
